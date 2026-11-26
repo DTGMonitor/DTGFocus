@@ -3,13 +3,20 @@
 // One polling cycle: fetch every active station, persist what it reported,
 // re-score it, and record how the run went.
 //
-// The design constraint behind all of it: the public endpoint has NO HISTORY.
-// A reading missed at 03:05 cannot be recovered at 03:10, or ever. So the poll
-// is built to lose as little as possible — one station's failure never touches
-// another's, the audit row is opened before any work starts, and every write
-// is idempotent so a retry is always safe.
+// Readings come from the vendor's five-minute ARCHIVE, re-read over a short
+// trailing window every cycle. That makes our rows the same rows the vendor's
+// chart and CSV export show, and it means a missed poll heals itself on the
+// next one. The live-conditions record is only a fallback for when the archive
+// is unavailable or behind. One station's failure never touches another's, the
+// audit row is opened before any work starts, and every write is idempotent so
+// a retry is always safe.
 
-import { AmbientError, fetchStationRecords } from './ambient';
+import {
+  AmbientError,
+  fetchStationHistory,
+  fetchStationRecords,
+} from './ambient';
+import type { ParsedRecord } from './parse';
 import { deriveReadings } from './derive';
 import { assessFog, type PreviousState, type Verdict } from './fogIndex';
 import { FOG_CONSTANTS } from '@/config/fogConstants';
@@ -36,6 +43,68 @@ import type { SupabaseClient } from '@supabase/supabase-js';
  * inside the function timeout at this width.
  */
 const MAX_CONCURRENT = 3;
+
+/**
+ * Archive re-read per cycle. Three hours is 36 rows: small enough to upsert
+ * every five minutes, long enough that a run of failed polls leaves no hole.
+ */
+const ARCHIVE_LOOKBACK_HOURS = 3;
+
+/** Ceiling for a manual backfill. */
+export const MAX_LOOKBACK_HOURS = 24 * 60;
+
+/**
+ * If the archive's newest row is older than this, it is lagging (or the
+ * endpoint has changed under us) and the live record is stored as well, so the
+ * fog index is never scored on air older than it has to be.
+ */
+const ARCHIVE_FRESH_MS = 15 * 60_000;
+
+/** Rows per upsert statement, so a long backfill is not one giant request. */
+const UPSERT_CHUNK = 500;
+
+/**
+ * The records to store for one station this cycle.
+ *
+ * Archive first. The live record is fetched only when the archive failed, came
+ * back empty, or ends more than ARCHIVE_FRESH_MS ago, so the normal case is
+ * still one request per station.
+ */
+async function fetchForPoll(
+  macAddress: string,
+  now: Date,
+  lookbackHours: number
+): Promise<ParsedRecord[]> {
+  let archive: ParsedRecord[] = [];
+
+  try {
+    const { parsed } = await fetchStationHistory(
+      macAddress,
+      now.getTime() - lookbackHours * 3_600_000,
+      now.getTime()
+    );
+    archive = parsed;
+  } catch {
+    // Not fatal: the live record below is the fallback, and its error is the
+    // one worth reporting if both fail.
+  }
+
+  const newest = archive.length
+    ? archive[archive.length - 1].record.dateutc
+    : null;
+  if (newest !== null && now.getTime() - newest <= ARCHIVE_FRESH_MS) {
+    return archive;
+  }
+
+  try {
+    const { parsed } = await fetchStationRecords(macAddress);
+    return [...archive, ...parsed];
+  } catch (err) {
+    // Lagging archive rows are still worth storing.
+    if (archive.length > 0) return archive;
+    throw err;
+  }
+}
 
 /** Errors recorded per run. Enough to diagnose, not enough to bloat the table. */
 const MAX_ERROR_SAMPLES = 5;
@@ -106,7 +175,8 @@ function describeError(err: unknown): string {
 async function pollStation(
   db: SupabaseClient,
   station: StationRow,
-  now: Date
+  now: Date,
+  lookbackHours: number
 ): Promise<StationPollResult> {
   const base: StationPollResult = {
     macAddress: station.mac_address,
@@ -119,8 +189,8 @@ async function pollStation(
   };
 
   try {
-    // 1) Current conditions. One request. No bursts.
-    const { parsed } = await fetchStationRecords(station.mac_address);
+    // 1) The archive's trailing window (or the live record, as a fallback).
+    const parsed = await fetchForPoll(station.mac_address, now, lookbackHours);
 
     // 2) Derive to SI at the station's own coordinates — the solar geometry
     //    belongs to the pyranometer, not to the pit it reports for.
@@ -134,7 +204,10 @@ async function pollStation(
       now
     );
 
-    const upserted = await upsertReadings(db, rows);
+    let upserted = 0;
+    for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
+      upserted += await upsertReadings(db, rows.slice(i, i + UPSERT_CHUNK));
+    }
 
     // 3) Re-score against the accumulated window. Read back AFTER the upsert
     //    so this cycle's observation is included.
@@ -194,8 +267,17 @@ async function pollStation(
  */
 export async function runPoll(
   db: SupabaseClient,
-  options: { now: Date; triggerSource: string }
+  options: {
+    now: Date;
+    triggerSource: string;
+    /** Archive window to (re)read. Raise it for a one-off backfill. */
+    lookbackHours?: number;
+  }
 ): Promise<PollReport> {
+  const lookbackHours = Math.min(
+    MAX_LOOKBACK_HOURS,
+    Math.max(ARCHIVE_LOOKBACK_HOURS, options.lookbackHours ?? 0)
+  );
   const startedAt = options.now.toISOString();
   const runId = await startPollRun(db, options.triggerSource);
 
@@ -221,7 +303,7 @@ export async function runPoll(
   }
 
   const results = await mapWithLimit(stations, MAX_CONCURRENT, (station) =>
-    pollStation(db, station, options.now)
+    pollStation(db, station, options.now, lookbackHours)
   );
 
   const outcome: PollOutcome = {

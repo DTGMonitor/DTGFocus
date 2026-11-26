@@ -67,12 +67,22 @@ async function handle(request: Request): Promise<NextResponse> {
   const url = new URL(request.url);
   const triggerSource = url.searchParams.get('source') ?? 'cron';
 
+  // `?backfillHours=48` re-reads that much of the vendor archive instead of
+  // the usual short window. runPoll clamps it; garbage means "the default".
+  const backfill = Number(url.searchParams.get('backfillHours'));
+  const lookbackHours =
+    Number.isFinite(backfill) && backfill > 0 ? backfill : undefined;
+
   // One evaluation instant for the whole cycle. Reading the clock per station
   // would measure two stations' data ages against different "nows".
   const now = new Date();
 
   try {
-    const report = await runPoll(supabaseServer, { now, triggerSource });
+    const report = await runPoll(supabaseServer, {
+      now,
+      triggerSource,
+      lookbackHours,
+    });
 
     // 200 even when individual stations failed: the CYCLE succeeded, and a
     // non-2xx would make Vercel's cron log treat a single dead station as a

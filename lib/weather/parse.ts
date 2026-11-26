@@ -85,9 +85,19 @@ export type Scalar = number | string | boolean | null;
  * Non-finite numbers (NaN, Infinity) are dropped too — Postgres jsonb accepts
  * neither, and a single NaN would fail the whole insert.
  */
+/**
+ * Fields the archive endpoint leaks that must not reach our database.
+ *
+ * `/device-data` rows carry the station owner's upload PASSKEY and the IP the
+ * station reported from. Neither is ours to keep. `_id` is deliberately NOT
+ * here: it is how an archive row is told apart from a live-conditions row.
+ */
+const NEVER_STORED = new Set(['PASSKEY', 'ip', 'deviceId']);
+
 export function slimRecord(rec: Json): Record<string, Scalar> {
   const out: Record<string, Scalar> = {};
   for (const [k, v] of Object.entries(rec)) {
+    if (NEVER_STORED.has(k)) continue;
     if (v === null || typeof v === 'string' || typeof v === 'boolean') {
       out[k] = v;
     } else if (typeof v === 'number' && Number.isFinite(v)) {

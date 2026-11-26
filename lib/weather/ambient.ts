@@ -12,8 +12,12 @@
 // hardware. This is the endpoint the ambientweather.net web app itself calls.
 // It is undocumented, unversioned, and free — treat it accordingly:
 //
-//   * No history. `/devices/{mac}` returns current conditions only. Everything
-//     downstream exists to accumulate what this endpoint will not give us.
+//   * `/devices/{mac}` returns current conditions only: whatever the station
+//     last uploaded, at whatever minute that was.
+//   * `/device-data?macAddress=...&start=...&end=...` returns the ARCHIVE: one
+//     row per five-minute slot, which is exactly what the vendor's own charts
+//     and CSV export show. It is the source of record; see
+//     fetchStationHistory.
 //   * An unknown MAC returns HTTP 204 with an EMPTY BODY. Feeding that to
 //     JSON.parse throws "Unexpected end of JSON input", which is a confusing
 //     way to say "no such station".
@@ -225,6 +229,80 @@ export async function fetchStationRecords(
     );
   }
 
+  return { parsed, rejected };
+}
+
+// ---------------------------------------------------------------------------
+// Archive
+// ---------------------------------------------------------------------------
+
+/** The endpoint answers at most this many rows, newest first. */
+const HISTORY_PAGE_ROWS = 500;
+
+/** 40 pages is ~69 days of five-minute rows. Plenty, and never a runaway. */
+const HISTORY_MAX_PAGES = 40;
+
+/**
+ * Fetch the vendor's five-minute archive for a window.
+ *
+ * WHY THIS, AND NOT THE LIVE RECORD. The archive keeps ONE upload per
+ * five-minute slot. A poll of `/devices/{mac}` instead captures whichever
+ * upload happens to be newest when the cron fires: in practice minute :x4 or
+ * :x9, the tail of the previous slot. Both are true samples of the same
+ * gauge, but in a storm a minute is a millimetre or two on the daily counter
+ * and a different rain rate altogether, and the row carries a timestamp the
+ * vendor's series does not have. Stored that way, our series never agreed
+ * row-for-row with the vendor's chart or CSV export. Reading the archive makes
+ * them the same rows.
+ *
+ * Verified against a vendor export of 25-26 Nov 2026: 499 of 499 overlapping
+ * rows identical in daily rain, event rain and rain rate.
+ *
+ * Returns records oldest-first, de-duplicated on `dateutc`. An empty window is
+ * an empty array, not an error; the caller decides what silence means.
+ */
+export async function fetchStationHistory(
+  macAddress: string,
+  startMs: number,
+  endMs: number,
+  options: RequestOptions = {}
+): Promise<{ parsed: ParsedRecord[]; rejected: number }> {
+  const mac = macAddress.trim().toUpperCase();
+  if (!mac) {
+    throw new AmbientError('station_not_found', 'No MAC address supplied');
+  }
+
+  const byInstant = new Map<number, ParsedRecord>();
+  let rejected = 0;
+  let cursor = Math.floor(endMs);
+  const start = Math.floor(startMs);
+
+  // Sequential on purpose: pages of one station are never fetched in parallel.
+  for (let page = 0; page < HISTORY_MAX_PAGES && cursor >= start; page += 1) {
+    const { status, body } = await request(
+      `${BASE_URL}/device-data?macAddress=${encodeURIComponent(mac)}` +
+        `&start=${start}&end=${cursor}`,
+      options
+    );
+    if (status === 204 || body.trim() === '') break;
+
+    const batch = parseRecords(extractRecords(parseJson(body)));
+    rejected += batch.rejected;
+    if (batch.parsed.length === 0) break;
+
+    for (const p of batch.parsed) byInstant.set(p.record.dateutc, p);
+
+    // A short page is the end of the window. A full one may have been cut at
+    // the row cap, so continue from just before its oldest row.
+    if (batch.parsed.length + batch.rejected < HISTORY_PAGE_ROWS) break;
+    const oldest = batch.parsed[0].record.dateutc;
+    if (oldest >= cursor) break; // no progress; refuse to spin
+    cursor = oldest - 1;
+  }
+
+  const parsed = [...byInstant.values()].sort(
+    (a, b) => a.record.dateutc - b.record.dateutc
+  );
   return { parsed, rejected };
 }
 

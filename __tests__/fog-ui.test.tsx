@@ -423,7 +423,7 @@ describe('rainfall', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /table/i }));
 
-    expect(screen.getAllByText('0.00').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('0.0').length).toBeGreaterThan(0);
     // One reading has neither a window total nor a rate: two absences.
     expect(screen.getAllByText(/not measured/i).length).toBe(2);
   });
@@ -520,11 +520,11 @@ describe('rainfall', () => {
     // The whole point of this panel is agreeing with the vendor's app. The
     // value must be the column the station reported, with no window, no
     // smoothing and no reset-absorbing in between — the three readings sitting
-    // at 2.4 mm report 2.40, not a derived total.
+    // at 2.4 mm report 2.4, not a derived total.
     render(<RainfallPanel data={rainResponse()} loading={false} range="24h" />);
 
     await userEvent.click(screen.getByRole('button', { name: /table/i }));
 
-    expect(screen.getAllByText('2.40').length).toBe(3);
+    expect(screen.getAllByText('2.4').length).toBe(3);
   });
 });

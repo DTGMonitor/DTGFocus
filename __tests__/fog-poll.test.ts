@@ -14,7 +14,7 @@ jest.mock('@/lib/weather/ambient', () => {
       this.kind = kind;
     }
   }
-  return { AmbientError, fetchStationRecords: jest.fn() };
+  return { AmbientError, fetchStationRecords: jest.fn(), fetchStationHistory: jest.fn() };
 });
 
 jest.mock('@/lib/weather/repository', () => ({
@@ -28,7 +28,7 @@ jest.mock('@/lib/weather/repository', () => ({
   toFogReading: jest.requireActual('@/lib/weather/repository').toFogReading,
 }));
 
-import { fetchStationRecords } from '@/lib/weather/ambient';
+import { fetchStationHistory, fetchStationRecords } from '@/lib/weather/ambient';
 import {
   fetchLatestAssessment,
   fetchReadings,
@@ -42,6 +42,7 @@ import { runPoll } from '@/lib/weather/poll';
 
 const mocked = {
   fetchStationRecords: fetchStationRecords as jest.Mock,
+  fetchStationHistory: fetchStationHistory as jest.Mock,
   listActiveStations: listActiveStations as jest.Mock,
   upsertReadings: upsertReadings as jest.Mock,
   fetchReadings: fetchReadings as jest.Mock,
@@ -86,6 +87,69 @@ beforeEach(() => {
   mocked.fetchLatestAssessment.mockResolvedValue(null);
   mocked.fetchReadings.mockResolvedValue([]);
   mocked.fetchStationRecords.mockResolvedValue({ parsed: [record(0)], rejected: 0 });
+  // Empty archive by default, so the suites below exercise the live fallback.
+  mocked.fetchStationHistory.mockResolvedValue({ parsed: [], rejected: 0 });
+});
+
+describe('archive as the source of record', () => {
+  const upsertedInstants = () =>
+    mocked.upsertReadings.mock.calls.flatMap(([, rows]) =>
+      (rows as { observed_at: string }[]).map((r) => r.observed_at)
+    );
+
+  test('a fresh archive is stored and the live record is not fetched', async () => {
+    // The vendor's chart and CSV are the archive rows. Storing the live sample
+    // beside them reintroduces the off-grid reading that never matched.
+    mocked.listActiveStations.mockResolvedValue([station(1)]);
+    mocked.fetchStationHistory.mockResolvedValue({
+      parsed: [record(10 * 60_000), record(5 * 60_000)],
+      rejected: 0,
+    });
+
+    await runPoll(db, { now: NOW, triggerSource: 'test' });
+
+    expect(mocked.fetchStationRecords).not.toHaveBeenCalled();
+    expect(upsertedInstants()).toEqual([
+      new Date(NOW.getTime() - 10 * 60_000).toISOString(),
+      new Date(NOW.getTime() - 5 * 60_000).toISOString(),
+    ]);
+  });
+
+  test('a lagging archive is topped up with the live record', async () => {
+    mocked.listActiveStations.mockResolvedValue([station(1)]);
+    mocked.fetchStationHistory.mockResolvedValue({
+      parsed: [record(40 * 60_000)],
+      rejected: 0,
+    });
+
+    await runPoll(db, { now: NOW, triggerSource: 'test' });
+
+    expect(mocked.fetchStationRecords).toHaveBeenCalledTimes(1);
+    expect(upsertedInstants()).toHaveLength(2);
+  });
+
+  test('an archive failure falls back to the live record', async () => {
+    mocked.listActiveStations.mockResolvedValue([station(1)]);
+    mocked.fetchStationHistory.mockRejectedValue(new Error('HTTP 404'));
+
+    const report = await runPoll(db, { now: NOW, triggerSource: 'test' });
+
+    expect(report.succeeded).toBe(1);
+    expect(upsertedInstants()).toEqual([NOW.toISOString()]);
+  });
+
+  test('the window is three hours unless a backfill asks for more', async () => {
+    mocked.listActiveStations.mockResolvedValue([station(1)]);
+
+    await runPoll(db, { now: NOW, triggerSource: 'test' });
+    await runPoll(db, { now: NOW, triggerSource: 'test', lookbackHours: 48 });
+
+    const starts = mocked.fetchStationHistory.mock.calls.map(([, start]) => start);
+    expect(starts).toEqual([
+      NOW.getTime() - 3 * 3_600_000,
+      NOW.getTime() - 48 * 3_600_000,
+    ]);
+  });
 });
 
 describe('concurrency', () => {

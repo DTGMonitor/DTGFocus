@@ -48,9 +48,16 @@ import type { RainfallResponse } from './types';
 const RAIN_DAILY = SCREEN_PALETTE.daily;
 const RAIN_RATE = SCREEN_PALETTE.rate;
 
-/** Trailing zeros are noise: 14 mm is 14 mm, not 14.00 mm. */
+/**
+ * One decimal, which is the gauge's resolution and what the vendor prints.
+ *
+ * The API reports inches to three places, so 29.6 mm arrives as 1.165 in and
+ * converts back to 29.591. Printing that as "29.59" is a rounding artefact
+ * that makes a matching reading look like a disagreement with the vendor.
+ * Trailing zeros are noise: 14 mm is 14 mm, not 14.0 mm.
+ */
 function trim(v: number): string {
-  return String(Math.round(v * 100) / 100);
+  return String(Math.round(v * 10) / 10);
 }
 
 function RainTooltip({
@@ -225,14 +232,14 @@ export function RainfallPanel({
                       {s.rainDailyMm === null ? (
                         <span className="text-[var(--dtg-text-muted)]">not measured</span>
                       ) : (
-                        s.rainDailyMm.toFixed(2)
+                        s.rainDailyMm.toFixed(1)
                       )}
                     </td>
                     <td className="px-3 py-1.5 text-right">
                       {s.rainRateMmh === null ? (
                         <span className="text-[var(--dtg-text-muted)]">not measured</span>
                       ) : (
-                        s.rainRateMmh.toFixed(2)
+                        s.rainRateMmh.toFixed(1)
                       )}
                     </td>
                   </tr>
