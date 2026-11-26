@@ -1,0 +1,68 @@
+name: Perigee worker
+
+# Collects finished HyP3 pairs (before HyP3 deletes them, ~2 weeks) and builds each Perigee
+# folder's time series with MintPy. See perigee-worker/worker.py. Spends no HyP3 credits.
+#
+# Needs two repository secrets (Settings > Secrets and variables > Actions):
+#   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"     # every 6 hours
+  workflow_dispatch:
+    inputs:
+      folder:
+        description: "Only this folder id (optional)"
+        required: false
+      force:
+        description: "Rebuild even if nothing changed"
+        type: boolean
+        default: false
+
+concurrency:
+  group: perigee-worker        # never two workers on the same data
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      # Inputs reach the shell as variables, never pasted into the script.
+      FOLDER: ${{ inputs.folder }}
+      FORCE: ${{ inputs.force }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: perigee-worker
+
+      # Cheap first: a bare-Python look at the database. Nothing is installed unless there
+      # is something to collect or build, so an idle run costs about a minute.
+      - name: Anything to do?
+        id: check
+        run: |
+          if [ -n "$FOLDER" ] && ! [[ "$FOLDER" =~ ^[0-9a-fA-F-]{36}$ ]]; then echo "folder must be a folder id (UUID)"; exit 1; fi
+          if [ -n "$FOLDER" ] || [ "$FORCE" = "true" ]; then echo "work=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          python3 perigee-worker/worker.py check
+
+      - name: Set up MintPy and GDAL
+        if: steps.check.outputs.work == 'true'
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: perigee-worker/environment.yml
+          cache-environment: true
+
+      - name: Collect pairs and build time series
+        if: steps.check.outputs.work == 'true'
+        shell: micromamba-shell {0}
+        working-directory: perigee-worker
+        run: |
+          ARGS=(run)
+          if [ -n "$FOLDER" ]; then ARGS+=(--folder "$FOLDER"); fi
+          if [ "$FORCE" = "true" ]; then ARGS+=(--force); fi
+          python worker.py "${ARGS[@]}"

@@ -4,6 +4,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from "@/lib/supabaseClient";
+import { existingWaterImages, saveWaterImage } from "@/lib/water/images";
 import { useUserSite } from "../../Reusable/useUserSite";
 import { createReportRecord } from '../../../src/app/actions/reportActions';
 import { Upload, Loader, AlertCircle, X, FileText, Image as ImageIcon, RefreshCw } from 'lucide-react';
@@ -93,9 +94,11 @@ const AdminUpload = ({ onClose }) => {
                     .in('image_url', paths);
 
                 if (error) throw error;
+                // Water body images live in water_images now (migration 004).
+                const water = await existingWaterImages(supabase, selectedClientId, paths);
                 if (cancelled) return;
 
-                const byPath = {};
+                const byPath = { ...water };
                 (data || []).forEach((row) => {
                     // Keep the newest row when a path somehow has duplicates, so a
                     // replace updates the record the app is actually showing.
@@ -284,6 +287,11 @@ const AdminUpload = ({ onClose }) => {
 
         if (uploadError) throw uploadError;
 
+        if (fileItem.metadata.category === 'waterbody') {
+            await saveWaterImage(supabase, { siteId: selectedClientId, path, metadata: fileItem.metadata });
+            return;
+        }
+
         const { error: dbError } = await supabase
             .from('client_images')
             .update({
@@ -378,6 +386,9 @@ const AdminUpload = ({ onClose }) => {
 
                         const result = await createReportRecord(reportPayload);
                         if (!result.success) throw new Error(result.error);
+                    } else if (fileItem.recordType === 'client_images' && fileItem.metadata.category === 'waterbody') {
+                        // Water body images (and MNDWI areas) go to the water_* tables.
+                        await saveWaterImage(supabase, { siteId: selectedClientId, path: fileName, metadata: fileItem.metadata });
                     } else if (fileItem.recordType === 'client_images') {
                         // Insert into client_images table
                         const { error: dbError } = await supabase
@@ -728,17 +739,8 @@ const AdminUpload = ({ onClose }) => {
                                             {/* Additional fields for MNDWI subcategory */}
                                             {fileItem.metadata.subcategory === 'MNDWI' && (
                                                 <>
-                                                    <div>
-                                                        <label className="text-[var(--dtg-gray-400)] block mb-1 text-xs">Rainfall (mm) *</label>
-                                                        <input
-                                                            required
-                                                            type="number"
-                                                            value={fileItem.metadata.rainfall || ''}
-                                                            onChange={(e) => updateFileMetadata(index, 'rainfall', e.target.value)}
-                                                            className={`${inputClasses} text-xs`}
-                                                            placeholder="Enter rainfall"
-                                                        />
-                                                    </div>
+                                                    {/* Rainfall is no longer typed here: /api/water/rain/poll fills
+                                                        water_rain daily from Meteostat (perigee-water-body migration 003). */}
                                                     <div>
                                                         <label className="text-[var(--dtg-gray-400)] block mb-1 text-xs">Water Surface Area - TSF7 (km2)*</label>
                                                         <input

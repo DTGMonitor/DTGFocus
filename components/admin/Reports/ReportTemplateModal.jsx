@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, createRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { X, FileText, Calendar } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+import { waterReportRows } from '@/lib/water/images';
 import { useUserSite } from "../../Reusable/useUserSite";
 import { InsarTemplate } from '@/components/admin/Reports/InsarReportTemplates';
 import { RadarTemplate } from '@/components/admin/Reports/RadarReportTemplates';
@@ -659,6 +660,14 @@ export default function ReportGeneratorModal({ onClose, radarData, sensor }) {
 
     const fetchDataFromSupabase = async () => {
         const config = REPORT_CONFIG[formData.reportType];
+
+        // The water body report reads the water_* tables (migration perigee-water-body/004);
+        // its images and areas no longer live in client_images.
+        if (formData.reportType === 'Insar') {
+            const mndwi = await waterReportRows(supabase, formData?.clientID, formData.startDate, formData.endDate);
+            return { mndwi, files: [] };
+        }
+
         const { data: tableData, error: tableError } = await supabase
             .from(config.table)
             .select('type, date, category, client_id,image_url,subcategory,tsf7,tsf8,rainfall')

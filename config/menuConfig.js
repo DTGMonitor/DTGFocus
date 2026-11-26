@@ -13,7 +13,8 @@ export const radarMenuItems = [
 ];
 
 export const insarMenuItems = [
-  { label: "WATER BODY", path: "/tools/:client/WB_insar", icon: "FaArrowUpFromGroundWater" },
+  // Water body is inside Perigee (a tailings folder's Pond); /WB_insar redirects there.
+  { label: "PERIGEE", path: "/tools/:client/Perigee", icon: "FaMapMarkedAlt" },
   { label: "REPORTS", path: "/tools/:client/Report_insar", icon: "HiOutlineDocumentChartBar" },
 ];
 

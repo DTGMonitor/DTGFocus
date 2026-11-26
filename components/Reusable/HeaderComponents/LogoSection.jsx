@@ -7,6 +7,7 @@ import { FiUser, FiChevronDown } from "react-icons/fi";
 import { FocusLogo } from "@/components/Reusable/FocusLogo";
 import { ADMIN_HOME } from "@/config/adminView";
 import { companyLogo } from "@/utils/companyLogos";
+import ThemeToggle from "./ThemeToggle";
 
 function LogoSection({ Subtitle = [] }) {
     const { user, userSite, loading } = useUserSite();
@@ -54,6 +55,8 @@ function LogoSection({ Subtitle = [] }) {
                     <FocusLogo size="xs" orientation="horizontal" showTagline={false}/>
                 </button>
             </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <ThemeToggle />
             {!loading && userSite && (
                 <div style={{ display: "flex", alignItems: "center", padding: "0 10px", flex: "0 0 auto", gap: 20 }}>
                     <button
@@ -94,6 +97,7 @@ function LogoSection({ Subtitle = [] }) {
                     </button>
                 </div>
             )}
+            </div>
             {showUserMenu && (
                 <UserDropdown
                     open={showUserMenu}

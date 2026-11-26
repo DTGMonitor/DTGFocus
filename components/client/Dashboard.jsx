@@ -57,7 +57,7 @@ const Dashboard = () => {
       title: "INSAR",
       url: "/images/home/InSar.png",
       Description: "Satellite analysis for long-term ground movement",
-      Path: `/tools/${client}/WB_insar`,
+      Path: `/tools/${client}/Perigee`,
       bgColor: "rgba(8,79,106,1)",
       gradColor: "linear-gradient(90deg, #004562 0%, #00678F 50%, #007BAB 100%)",
     },

@@ -1,0 +1,10 @@
+name: perigee-worker
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - mintpy
+  - gdal
+  - h5py
+  - numpy
+  - pillow

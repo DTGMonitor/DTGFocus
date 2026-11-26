@@ -14,5 +14,12 @@ export function AppThemeProvider({ children }: { children: React.ReactNode }) {
     return null;
   }
 
-  return <ThemeProvider attribute="class">{children}</ThemeProvider>;
+  // One provider for the whole app: `class` drives the --dtg-* tokens in globals.css,
+  // `data-theme` is kept for anything that still reads it. The header toggle
+  // (components/Reusable/HeaderComponents/ThemeToggle) changes both at once.
+  return (
+    <ThemeProvider attribute={['class', 'data-theme']} defaultTheme="system" enableSystem>
+      {children}
+    </ThemeProvider>
+  );
 }
