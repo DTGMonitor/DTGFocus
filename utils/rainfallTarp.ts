@@ -44,11 +44,23 @@
 // says ">20", so 20.0 is not an exceedance and 20.1 is.
 //
 // WHAT IDENTIFIES AN EPISODE is the instant of its FIRST exceeding reading. That
-// is what goes in `rainfall_tarp_acks.bucket_start`, and it is stable: the same
-// readings always produce the same onset, so a page reload, the other shift's
-// browser and a refetch five minutes later all compute the key the acknowledgement
-// was filed under. A rate that keeps climbing does not change it — which is
-// exactly what makes 30 and 40 silent after B was signed.
+// is what goes in `rainfall_tarp_acks.bucket_start`. A rate that keeps climbing
+// does not change it — which is exactly what makes 30 and 40 silent after B was
+// signed.
+//
+// BUT THE ONSET IS NOT COMPARED FOR EQUALITY. It used to be, and one episode
+// asked for two and three signatures (Sorowako, 19 / 23 / 26 Nov 2026), because
+// the first exceeding reading WE CAN SEE is not a fixed thing:
+//
+//   * the series is a sliding 24 h window, so a day later the true onset has
+//     scrolled out and the episode's next reading looks like a new first one —
+//     and the one after that, five minutes later, like another;
+//   * a reading can be re-sampled or back-filled, moving the onset by minutes.
+//
+// So an episode is signed when an acknowledgement falls INSIDE it (from just
+// before its onset to its last exceeding reading), and an episode cut off by the
+// window's leading edge is never treated as a new crossing. See
+// `evaluateRainfallTarp`.
 //
 // THE DAILY THRESHOLD NEEDS NONE OF THIS. The daily accumulator only climbs and
 // resets at local midnight, so it can cross 100 mm once per day and never fall
@@ -75,6 +87,11 @@
 
 import { getWorkLogDetails } from '@/config/formConfig';
 import { tarpLevelLabel } from '@/config/tarpDocument';
+import {
+  emailStrings,
+  translateBracket,
+  type EmailLocale,
+} from '@/config/emailLocale';
 import type { DailyBucket, RainSeriesPoint } from '@/components/admin/Fog/types';
 
 /**
@@ -197,6 +214,11 @@ export interface RateEpisode {
   readingCount: number;
   /** The series ends with the rate still above — the episode has not closed. */
   ongoing: boolean;
+  /**
+   * A measured reading at or below the threshold came before the onset, so the
+   * rate was SEEN to cross. False when the series simply begins above it.
+   */
+  crossingSeen: boolean;
 }
 
 /**
@@ -205,14 +227,12 @@ export interface RateEpisode {
  * The state machine is two lines long and the comments are longer than it,
  * because what it does is obvious and WHEN IT DOES IT is not — see the header.
  *
- * ONE KNOWN EDGE. The series is a window (24 h), so an episode that began before
+ * THE WINDOW EDGE. The series is a window (24 h), so an episode that began before
  * the window opened has its onset outside it: the first reading is already above,
- * with no crossing to see, and this reports it as a fresh episode under a new
- * key. That re-alarms something possibly already signed for. It is left that way
- * deliberately — the alternative is to assume an unseen crossing is old and stay
- * silent, and of the two mistakes, alarming twice about real rain beats going
- * quiet about it. A rate holding above 20 mm/h continuously for a day is close to
- * meteorologically impossible, so the case is theoretical for this site.
+ * with no crossing to see. It is still returned, flagged `crossingSeen: false`,
+ * and `evaluateRainfallTarp` decides what that means — an episode that starts
+ * right at the window's leading edge is yesterday's, scrolling out, and must not
+ * alarm again.
  */
 export function rateEpisodes(
   series: readonly RainSeriesPoint[],
@@ -226,6 +246,7 @@ export function rateEpisodes(
 
   const episodes: RateEpisode[] = [];
   let open: RateEpisode | null = null;
+  let seenBelow = false;
 
   for (const point of ordered) {
     // Unmeasured. Neither opens nor closes — see the header.
@@ -245,6 +266,7 @@ export function rateEpisodes(
           latestAt: point.observedAt,
           readingCount: 1,
           ongoing: true,
+          crossingSeen: seenBelow,
         };
         episodes.push(open);
       } else {
@@ -257,16 +279,37 @@ export function rateEpisodes(
           open.peakAt = point.observedAt;
         }
       }
-    } else if (open !== null) {
-      // At or below: the rate came back down where somebody could see it. The
-      // next exceedance is a new event and gets its own signature.
-      open.ongoing = false;
-      open = null;
+    } else {
+      seenBelow = true;
+      if (open !== null) {
+        // At or below: the rate came back down where somebody could see it. The
+        // next exceedance is a new event and gets its own signature.
+        open.ongoing = false;
+        open = null;
+      }
     }
   }
 
   return episodes;
 }
+
+/**
+ * How far before an onset an acknowledgement may sit and still be this episode's.
+ *
+ * Covers a reading re-sampled by a few minutes. Deliberately UNDER the five-minute
+ * reading cadence: two real episodes are at least two readings apart (one above,
+ * one at or below, then the next crossing), so a slop shorter than one reading
+ * can never reach back from episode B to the signature on episode A.
+ */
+const ACK_SLOP_MS = 4 * 60_000;
+
+/**
+ * An episode with no observed crossing that begins this close to the window's
+ * leading edge is the tail of an older episode scrolling out of the 24 h fetch —
+ * not a new crossing. Thirty minutes spans the refetch cadence, the clock tick
+ * and a few missed readings.
+ */
+const WINDOW_EDGE_MS = 30 * 60_000;
 
 export interface EvaluateInput {
   trigger: RainfallTarpTrigger;
@@ -301,13 +344,42 @@ export function evaluateRainfallTarp({
   const { rateMmh, dailyMm } = trigger;
 
   if (rateMmh !== null && Number.isFinite(rateMmh)) {
+    // The instants this site's rate events were signed at, read back out of the
+    // keys so the caller's contract (a set of keys) does not change.
+    const ratePrefix = `${trigger.siteId}:rate:`;
+    const signedRateAt = [...signed]
+      .filter((k) => k.startsWith(ratePrefix))
+      .map((k) => new Date(k.slice(ratePrefix.length)).getTime())
+      .filter(Number.isFinite);
+
     for (const episode of rateEpisodes(series, rateMmh)) {
+      const onsetMs = new Date(episode.onsetAt).getTime();
+      const latestMs = new Date(episode.latestAt).getTime();
+
       // Aged out on its LAST reading, not its first: an episode that started 25
       // hours ago and is still running is happening now.
-      if (new Date(episode.latestAt).getTime() <= windowFloor) continue;
+      if (latestMs <= windowFloor) continue;
+
+      // The tail of yesterday's episode at the window's leading edge. Its real
+      // onset has scrolled out, so every refetch would give it a new "first"
+      // reading and a new key. It raised its alarm when it crossed.
+      if (
+        !episode.crossingSeen &&
+        Math.abs(onsetMs - windowFloor) <= WINDOW_EDGE_MS
+      ) {
+        continue;
+      }
+
+      // Signed if an acknowledgement falls inside the episode. One signature
+      // covers the whole stretch above the threshold, whichever of its readings
+      // was the visible onset when it was signed.
+      if (
+        signedRateAt.some((t) => t >= onsetMs - ACK_SLOP_MS && t <= latestMs)
+      ) {
+        continue;
+      }
 
       const key = breachKey(trigger.siteId, 'rate', episode.onsetAt);
-      if (signed.has(key)) continue;
 
       out.push({
         key,
@@ -540,6 +612,105 @@ export function composeRainfallWorkLog({
     action: responseForShift(trigger, isDayShift(localHour)),
     notes,
   };
+}
+
+// ---------------------------------------------------------------------------
+// The email draft
+// ---------------------------------------------------------------------------
+
+/** The wording of the rainfall notification, per language. */
+const RAIN_EMAIL: Record<
+  EmailLocale,
+  {
+    finding: string;
+    rateSubject: string;
+    dailySubject: string;
+    rateLine: string;
+    dailyLine: string;
+  }
+> = {
+  en: {
+    finding: 'High Rainfall',
+    rateSubject: 'High Rainfall Intensity',
+    dailySubject: 'High Daily Rainfall',
+    rateLine: 'Rainfall Intensity',
+    dailyLine: 'Daily Rainfall',
+  },
+  id: {
+    finding: 'Curah Hujan Tinggi',
+    rateSubject: 'Intensitas Curah Hujan Tinggi',
+    dailySubject: 'Curah Hujan Harian Tinggi',
+    rateLine: 'Intensitas Hujan',
+    dailyLine: 'Curah Hujan Harian',
+  },
+};
+
+export interface RainfallEmailInput {
+  breach: RainfallBreach;
+  /** "PS2000 - Sorowako" — the radar and its site, as every other draft names it. */
+  sensor: string;
+  /** The wall folder(s) the radar is watching, e.g. "Manggali Project". */
+  location: string;
+  locale: EmailLocale;
+}
+
+/**
+ * The notification the site is emailed when a rainfall trigger is acknowledged.
+ *
+ *   [NOTIFIKASI] Intensitas Curah Hujan Tinggi pada PS2000 - Sorowako
+ *
+ *   SENSOR:    PS2000 - Sorowako
+ *   TEMUAN:    Curah Hujan Tinggi
+ *   LOKASI:    Manggali Project
+ *   Intensitas Hujan : 81.61 mm/hr
+ *
+ *   KONTEKS & CATATAN
+ *   --------------------------------------------------
+ *   Tidak ada catatan tambahan.
+ *
+ * The figure is the episode's PEAK rate (or the day's total for a daily
+ * trigger) — the same number the popup shows and the acknowledgement stores.
+ * The label column is padded exactly as `generateEmailBody` pads it, so this
+ * lines up with every other draft the site receives.
+ */
+export function composeRainfallEmail({
+  breach,
+  sensor,
+  location,
+  locale,
+}: RainfallEmailInput): { subject: string; body: string } {
+  const t = emailStrings(locale);
+  const w = RAIN_EMAIL[locale];
+  const isRate = breach.kind === 'rate';
+
+  const subject =
+    `[${translateBracket('NOTIFICATION ONLY', locale)}] ` +
+    `${isRate ? w.rateSubject : w.dailySubject} ${t.on} ${sensor}`;
+
+  const width = Math.max(
+    t.sensor.length,
+    t.findings.length,
+    t.location.length,
+    t.surfaceArea.length
+  );
+  const pad = (label: string) => `${label}:`.padEnd(width + 2);
+
+  const measured = isRate
+    ? `${w.rateLine} : ${trimMm(breach.measuredValue)} mm/hr`
+    : `${w.dailyLine} : ${trimMm(breach.measuredValue)} mm`;
+
+  const body = [
+    `${pad(t.sensor)}${sensor}`,
+    `${pad(t.findings)}${w.finding}`,
+    `${pad(t.location)}${location}`,
+    measured,
+    '',
+    t.contextAndNotes,
+    '--------------------------------------------------',
+    t.noNotes,
+  ].join('\n');
+
+  return { subject, body };
 }
 
 /** Trailing zeros are noise: 14 mm is 14 mm, not 14.00 mm. Mirrors RainfallPanel. */

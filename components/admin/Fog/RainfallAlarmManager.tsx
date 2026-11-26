@@ -29,10 +29,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { CloudRain, Check, Clock, AlertTriangle, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '@/lib/supabaseClient';
-import { tarpLevelLabel } from '@/config/tarpDocument';
+import { resolveDraftAudience, tarpLevelLabel } from '@/config/tarpDocument';
+import { resolveEmailLocale } from '@/config/emailLocale';
+import { openOutlookDraft } from '@/utils/openOutlookDraft';
 import { inZone } from './fogPresentation';
 import { useRainfallTarpAlarm } from './useRainfallTarpAlarm';
 import {
+  composeRainfallEmail,
   composeRainfallWorkLog,
   describeDuration,
   trimMm,
@@ -75,6 +78,65 @@ function snooze(key: string): void {
 function isSnoozed(key: string, now: number): boolean {
   const until = loadSnoozes()[key];
   return typeof until === 'number' && until > now;
+}
+
+/**
+ * Who and where the draft names: the site's radar(s), the wall folder(s) they
+ * watch, and the site's own zone (which decides the draft's language).
+ *
+ * The folders are the ones the acknowledgement files its Rainfall Event records
+ * against — not decommissioned, not Archive — narrowed to those currently Live
+ * when any are, since a folder whose link is down is not what the site is being
+ * told about. With none Live, all of them are named rather than none.
+ */
+async function fetchDraftContext(siteId: number): Promise<{
+  sensor: string;
+  location: string;
+  siteName: string;
+  timezone: string | null;
+} | null> {
+  const { data, error } = await supabase
+    .from('radars')
+    .select(
+      `radar_number, decommissioned_at,
+       site:clients ( site_name, timezone ),
+       folders:radar_wall_folders ( name, type, decommissioned_at )`
+    )
+    .eq('site_id', siteId);
+
+  if (error) throw new Error(error.message);
+
+  type Row = {
+    radar_number: string | null;
+    decommissioned_at: string | null;
+    site: { site_name: string | null; timezone: string | null } | null;
+    folders:
+      | { name: string | null; type: string | null; decommissioned_at: string | null }[]
+      | null;
+  };
+
+  const radars = ((data ?? []) as unknown as Row[]).filter(
+    (r) => r.decommissioned_at === null
+  );
+  if (radars.length === 0) return null;
+
+  const siteName = radars[0].site?.site_name ?? '';
+  const folders = radars
+    .flatMap((r) => r.folders ?? [])
+    .filter((f) => f.decommissioned_at === null && (f.type ?? '') !== 'Archive');
+  const live = folders.filter((f) => f.type === 'Live');
+  const names = (live.length > 0 ? live : folders)
+    .map((f) => (f.name ?? '').trim())
+    .filter(Boolean);
+
+  const numbers = radars.map((r) => (r.radar_number ?? '').trim()).filter(Boolean);
+
+  return {
+    sensor: `${numbers.join(', ')} - ${siteName}`,
+    location: [...new Set(names)].join(', ') || 'All Area',
+    siteName,
+    timezone: radars[0].site?.timezone ?? null,
+  };
 }
 
 export default function RainfallAlarmManager() {
@@ -165,6 +227,40 @@ export default function RainfallAlarmManager() {
           toast.success(`Already acknowledged — work log entry exists${records}`);
         } else {
           toast.success(`Acknowledged and logged in the work log${records}`);
+
+          // THE DRAFT, after the writes and only for the acknowledgement that
+          // actually filed them: whoever got there first has already raised
+          // theirs, and a second tab must not send the site a second email.
+          //
+          // Its own try/catch, because the acknowledgement above is done and
+          // true whatever happens here. A draft that fails to open is a thing to
+          // tell the operator, not a reason to say nothing was filed.
+          try {
+            const context = await fetchDraftContext(breach.siteId);
+            if (!context) throw new Error('no active radar on this site');
+
+            const email = composeRainfallEmail({
+              breach,
+              sensor: context.sensor,
+              location: context.location,
+              locale: resolveEmailLocale(
+                { site_name: context.siteName },
+                context.timezone
+              ),
+            });
+            // Addressed the way the site's own rainfall row says: to the site
+            // with DTG copied, unless the row names DTG as the audience.
+            const audience = resolveDraftAudience(
+              site.trigger as unknown as Parameters<typeof resolveDraftAudience>[0],
+              `"${context.siteName} [All]"`
+            );
+            openOutlookDraft(email.subject, email.body, audience.to, audience.cc);
+          } catch (draftErr) {
+            console.error('[RainfallAlarmManager] email draft failed', draftErr);
+            toast.error(
+              `Acknowledged, but the email draft could not be opened: ${(draftErr as Error).message}`
+            );
+          }
         }
       } catch (err) {
         // The popup deliberately stays up. An acknowledgement whose work-log
@@ -395,8 +491,9 @@ export default function RainfallAlarmManager() {
           Acknowledging files a work log entry against the site under category
           &ldquo;rainfall&rdquo;, and a Rainfall Event record at this TARP level
           on every monitored wall folder — both recording the threshold, the
-          measurement and the window. Snooze records nothing and returns the
-          alarm in {SNOOZE_MINUTES} minutes.
+          measurement and the window — then opens the email draft for the site.
+          Snooze records nothing and returns the alarm in {SNOOZE_MINUTES}{' '}
+          minutes.
         </p>
       </div>
     </div>

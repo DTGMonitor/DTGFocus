@@ -19,6 +19,7 @@
 import {
   ALARM_WINDOW_HOURS,
   breachKey,
+  composeRainfallEmail,
   composeRainfallWorkLog,
   describeDuration,
   evaluateRainfallTarp,
@@ -509,5 +510,180 @@ describe('the work log entry', () => {
     expect(isDayShift(17)).toBe(true);
     expect(isDayShift(18)).toBe(false);
     expect(isDayShift(3)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// One episode, one signature — Sorowako, 26 Nov 2026
+//
+// The readings are the vendor archive's own, 19:20 to 20:15 +08, with the last
+// one raised to 20.39 to make the second crossing the site described:
+//
+//   19:20 18.59 · 19:30 45.59 TRIGGER · … · 20:00 26.39 · 20:05 10.21 ·
+//   20:10 3.00 · 20:15 20.39 TRIGGER
+//
+// What actually happened that night was two popups for the first stretch. These
+// pin the two ways an episode's visible onset moves, neither of which is a new
+// crossing.
+// ---------------------------------------------------------------------------
+describe('one episode asks for one signature', () => {
+  const STORM_NOW = new Date('2026-11-26T12:20:00Z');
+  const storm: RainSeriesPoint[] = (
+    [
+      ['11:15', 3.0],
+      ['11:20', 18.59],
+      // 19:25 is missing from the vendor archive too.
+      ['11:30', 45.59],
+      ['11:35', 46.2],
+      ['11:40', 55.19],
+      ['11:45', 37.8],
+      ['11:50', 21.01],
+      ['11:55', 30.61],
+      ['12:00', 26.39],
+      ['12:05', 10.21],
+      ['12:10', 3.0],
+      ['12:15', 20.39],
+    ] as const
+  ).map(([hhmm, rate]) => ({
+    observedAt: `2026-11-26T${hhmm}:00.000Z`,
+    rainDailyMm: null,
+    rainRateMmh: rate,
+  }));
+
+  const evaluate = (
+    acks: string[],
+    points: RainSeriesPoint[] = storm,
+    now: Date = STORM_NOW
+  ) =>
+    evaluateRainfallTarp({
+      trigger: SOROWAKO,
+      series: points,
+      daily: [],
+      now,
+      acknowledged: new Set(acks.map((iso) => breachKey(7, 'rate', iso))),
+    });
+
+  test('the night as specified: two triggers, at 19:30 and 20:15', () => {
+    const out = evaluate([]);
+    expect(out.map((b) => b.bucketStart)).toEqual([
+      '2026-11-26T12:15:00.000Z',
+      '2026-11-26T11:30:00.000Z',
+    ]);
+    // 55.19 at 19:40 is the first episode's peak, not a trigger of its own.
+    expect(out[1].measuredValue).toBe(55.19);
+  });
+
+  test('signing the first leaves only the second crossing', () => {
+    const out = evaluate(['2026-11-26T11:30:00Z']);
+    expect(out.map((b) => b.bucketStart)).toEqual(['2026-11-26T12:15:00.000Z']);
+  });
+
+  test('a signature filed under a re-sampled onset still covers the episode', () => {
+    // Signed at 19:34 when that was the first exceeding reading on screen; the
+    // archive later put the onset at 19:30. Same rain, same signature.
+    const out = evaluate(['2026-11-26T11:34:00Z']);
+    expect(out.map((b) => b.bucketStart)).toEqual(['2026-11-26T12:15:00.000Z']);
+  });
+
+  test('a signature on the first episode never reaches the second', () => {
+    const out = evaluate(['2026-11-26T11:30:00Z', '2026-11-26T12:00:00Z']);
+    expect(out).toHaveLength(1);
+    expect(out[0].bucketStart).toBe('2026-11-26T12:15:00.000Z');
+  });
+
+  test('a back-to-back episode is not swallowed by the one before it', () => {
+    // A single-reading burst, one reading below, then a new crossing: the
+    // tightest two episodes can sit. The slop must not bridge them.
+    const out = evaluate([at(0)], series([25, 5, 30]), NOW);
+    expect(out).toHaveLength(1);
+    expect(out[0].bucketStart).toBe(at(2));
+  });
+
+  test('a day later the scrolled-out tail does not alarm again', () => {
+    // 24 h on, the fetch window opens mid-episode: 19:30 and 19:35 are gone and
+    // 19:40 is the first reading. It is not a crossing, and five minutes later
+    // neither is 19:45.
+    for (const hhmm of ['11:38', '11:43', '11:52']) {
+      const now = new Date(`2026-11-27T${hhmm}:00Z`);
+      const floor = now.getTime() - ALARM_WINDOW_HOURS * 3_600_000;
+      const visible = storm.filter(
+        (p) => new Date(p.observedAt).getTime() >= floor
+      );
+      const out = evaluate(['2026-11-26T11:30:00Z'], visible, now);
+      // Only the genuine second crossing at 20:15 is left to ask.
+      expect(out.map((b) => b.bucketStart)).toEqual(['2026-11-26T12:15:00.000Z']);
+    }
+  });
+
+  test('a series that begins above, away from the window edge, still alarms', () => {
+    // The station coming back from an outage into heavy rain: no crossing was
+    // seen, but this is not yesterday scrolling out, and silence would be wrong.
+    const out = evaluate([], series([45, 50]), NOW);
+    expect(out).toHaveLength(1);
+  });
+});
+
+describe('the email draft', () => {
+  const breach = evaluateRainfallTarp({
+    trigger: SOROWAKO,
+    series: series([0, 45, 81.61, 30, 0]),
+    daily: [],
+    now: NOW,
+  })[0];
+
+  test('reads as the site asked for it, in Bahasa Indonesia', () => {
+    const { subject, body } = composeRainfallEmail({
+      breach,
+      sensor: 'PS2000 - Sorowako',
+      location: 'Manggali Project',
+      locale: 'id',
+    });
+
+    expect(subject).toBe(
+      '[NOTIFIKASI] Intensitas Curah Hujan Tinggi pada PS2000 - Sorowako'
+    );
+    expect(body).toBe(
+      [
+        'SENSOR:    PS2000 - Sorowako',
+        'TEMUAN:    Curah Hujan Tinggi',
+        'LOKASI:    Manggali Project',
+        'Intensitas Hujan : 81.61 mm/hr',
+        '',
+        'KONTEKS & CATATAN',
+        '--------------------------------------------------',
+        'Tidak ada catatan tambahan.',
+      ].join('\n')
+    );
+  });
+
+  test('an English site gets the same draft in English', () => {
+    const { subject, body } = composeRainfallEmail({
+      breach,
+      sensor: 'R01 - Telfer',
+      location: 'West Wall',
+      locale: 'en',
+    });
+
+    expect(subject).toBe('[NOTIFICATION ONLY] High Rainfall Intensity on R01 - Telfer');
+    expect(body).toContain('FINDINGS:');
+    expect(body).toContain('Rainfall Intensity : 81.61 mm/hr');
+  });
+
+  test('a daily trigger quotes the day total in mm', () => {
+    const daily = evaluateRainfallTarp({
+      trigger: SOROWAKO,
+      series: [],
+      daily: [day(DAY_29_SEP, 140)],
+      now: NOW,
+    })[0];
+    const { subject, body } = composeRainfallEmail({
+      breach: daily,
+      sensor: 'PS2000 - Sorowako',
+      location: 'Manggali Project',
+      locale: 'id',
+    });
+
+    expect(subject).toBe('[NOTIFIKASI] Curah Hujan Harian Tinggi pada PS2000 - Sorowako');
+    expect(body).toContain('Curah Hujan Harian : 140 mm');
   });
 });
