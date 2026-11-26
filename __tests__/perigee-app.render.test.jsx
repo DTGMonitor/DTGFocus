@@ -29,7 +29,7 @@ test("every tab renders an honest empty state", () => {
   expect(screen.getByText("No checks have run.")).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("tab", { name: "Reports" }));
-  expect(screen.getByText("No drafts waiting.")).toBeInTheDocument();
+  expect(screen.getByText("No reports for this folder yet.")).toBeInTheDocument();
   expect(screen.queryByTestId("time-control")).not.toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("tab", { name: "Manage" }));

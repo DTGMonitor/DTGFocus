@@ -36,13 +36,12 @@ export function usePondSite(folder, refresh = 0) {
     if (!key) return undefined;
     let live = true;
     (async () => {
-      const [f, sc, r, rp, im, shared] = await Promise.all([
+      const [f, sc, r, rp, shared] = await Promise.all([
         // "*": folder_id / outline_geojson exist only after perigee-folders 001.
         supabase.from("water_facilities").select("*").eq("site_id", siteId).order("sort_order"),
         supabase.from("water_scenes").select("*").eq("site_id", siteId).order("date", { ascending: false }),
         supabase.from("water_rain").select("*").eq("site_id", siteId).order("month"),
         supabase.from("water_reports").select("*").eq("site_id", siteId).order("month", { ascending: false }),
-        supabase.from("water_images").select("date, kind, bucket, path").eq("site_id", siteId).order("date"),
         // InSAR reports stay in the shared `reports` table the engineers use for every report.
         supabase.from("reports").select("id, title, filename, category, status, date, created_at")
           .eq("client_id", siteId).eq("type", "insar").order("created_at", { ascending: false }),
@@ -61,8 +60,7 @@ export function usePondSite(folder, refresh = 0) {
         key, siteId, status: "ready",
         facilities: mine.map((x, i) => ({ ...x, color: POND_COLORS[i % POND_COLORS.length] })),
         measurements: m.data || [], scenes: sc.data || [], rain: r.data || [], reports: rp.data || [],
-        // Optional sources: a missing table (migration 004 not applied) just means none yet.
-        images: im.error ? [] : im.data || [], sharedReports: shared.error ? [] : shared.data || [],
+        sharedReports: shared.error ? [] : shared.data || [],
       });
     })().catch(() => { if (live) setState({ key, status: "error" }); });
     return () => { live = false; };
@@ -107,7 +105,9 @@ export function usePondViews(pond) {
 
     const latest = facilities.map((f) => {
       const own = measurements.filter((m) => m.facility_id === f.id);
-      return { f, measured: [...own].reverse().find((m) => m.area_ha != null) || null, last: own[own.length - 1] || null, count: own.length };
+      const widths = own.filter((m) => m.beach_min_m != null);
+      return { f, measured: [...own].reverse().find((m) => m.area_ha != null) || null, last: own[own.length - 1] || null, count: own.length,
+        beach: widths.at(-1) || null, prevBeach: widths.at(-2) || null };
     });
 
     const dates = [...new Set(measurements.map((m) => m.date))].sort();
@@ -116,8 +116,9 @@ export function usePondViews(pond) {
     const auto = [...rain].reverse().find((r) => r.source);
     const rainSource = [auto?.source, rain.some((r) => r.model === "legacy") && "earlier months entered by hand"].filter(Boolean).join(" · ");
     const hasBeach = measurements.some((m) => m.beach_min_m != null);
-    const imageDates = [...new Set((pond.images || []).map((i) => i.date))].sort();
-    return { chart, latest, dates, edgeDates, rainSource, hasBeach, imageDates };
+    // Every measured date of a pond with an outline: what the Map can show a scene for.
+    const sceneDates = [...new Set(measurements.filter((m) => m.area_ha != null && facilities.find((x) => x.id === m.facility_id)?.outline_geojson).map((m) => m.date))].sort();
+    return { chart, latest, dates, edgeDates, rainSource, hasBeach, sceneDates };
   }, [pond]);
 }
 
@@ -150,6 +151,7 @@ function sharedReports(pond) {
     const bulletin = /bulletin/i.test(`${r.title} ${r.filename}`);
     return {
       id: `report-${r.id}`,
+      deleteRef: { source: "shared", id: r.id },
       title: r.title || String(r.filename).split("/").pop(),
       folder: water ? "Water body" : "Deformation",
       type: water ? "Water body" : bulletin ? "Bulletin" : "Monthly deformation",
@@ -166,21 +168,12 @@ function sharedReports(pond) {
   });
 }
 
-/** Signed URLs for one date's images (private 'Insar' bucket), as { kind: url }. */
-export async function signImages(images) {
-  const out = {};
-  await Promise.all(images.map(async (i) => {
-    const { data } = await supabase.storage.from(i.bucket || "Insar").createSignedUrl(i.path, 600);
-    if (data?.signedUrl) out[i.kind] = data.signedUrl;
-  }));
-  return out;
-}
-
 /** InSAR reports in the Reports tab's shape; each PDF is signed on demand (private buckets). */
 export function pondReports(pond, folderName) {
   if (pond?.status !== "ready") return [];
   return [...sharedReports(pond), ...pond.reports.map((r) => ({
     id: `water-${r.id}`,
+    deleteRef: { source: "water", id: r.id },
     title: `Water body · ${monthLabel(r.month)}`,
     folder: folderName ? `Water body · ${folderName}` : "Water body",
     type: "Water body",

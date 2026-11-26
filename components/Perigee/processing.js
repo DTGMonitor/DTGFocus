@@ -98,24 +98,42 @@ export function useFolderProcessing(folder, isAdmin, fallbackManage, build = nul
         reference: meta ? { status: "done", detail: meta.reference?.lat != null ? `${meta.reference.lat.toFixed(4)}, ${meta.reference.lon.toFixed(4)}` : meta.reference?.how } : { status: null, detail: "–" },
         publish: meta ? { status: "done", detail: String(doneBuild.build.finished_at || "").slice(0, 10) } : { status: null, detail: "–" },
       },
-      needs: [],
+      // Ordered as the spec orders them: reference first, then failed pairs.
+      needs: [
+        ...(meta && meta.reference?.how !== "set on the folder"
+          ? [{ id: "reference", info: true, title: "Reference point chosen automatically", reason: `MintPy used its most coherent pixel${meta.reference?.lat != null ? ` (${meta.reference.lat.toFixed(4)}, ${meta.reference.lon.toFixed(4)})` : ""}. Every value is relative to it.` }]
+          : []),
+        ...(failed && !open
+          ? [{ id: "failed", title: `${failed} pair${failed === 1 ? "" : "s"} failed at HyP3`, reason: "Failed jobs are not charged. Plan again to retry them.", button: "Plan update" }]
+          : []),
+      ],
       tiles: {
-        tracks: tracks.map((x) => ({ id: x.id, label: `Track ${x.path} · ${x.direction}`, detail: `${x.passes} passes found`, published: false })),
-        credits: { left: credits?.remaining ?? null, total: credits?.perMonth ?? null },
+        tracks: tracks.map((x) => {
+          const pairs = jobs.filter((j) => plans.find((p) => p.id === j.plan_id)?.track === x.id);
+          const ok = pairs.filter((j) => j.status_code === "SUCCEEDED").length;
+          return { id: x.id, label: `Track ${x.path} · ${x.direction}`, published: meta?.track === x.id,
+            detail: `${x.passes} passes found${pairs.length ? ` · ${ok} of ${pairs.length} pairs formed` : ""}` };
+        }),
+        credits: { left: credits?.remaining ?? null, total: credits?.perMonth ?? null, folder: spent },
         data: { span: `${folder.periodStart || "–"} → ${folder.periodEnd || "ongoing"}`, passes, pairs: jobs.length ? `${jobs.length} (${spent} credits spent)` : 0,
           results: meta ? `Published ${String(doneBuild.build.finished_at || "").slice(0, 10)}` : "Not built yet" },
         automatic: { on: false, note: "Nothing is processed until an admin plans and confirms it." },
       },
-      area: { name: folder.name, period: `${folder.periodStart || "–"} → ${folder.periodEnd || "ongoing"}`, engine: "ASF HyP3 · INSAR_ISCE_MULTI_BURST",
+      area: { name: folder.name, size: `${polygonAreaHa(folder.outline)?.toFixed(1)} ha (the drawn outline)`, excluded: last?.dates_excluded || [],
+        services: "ASF search · HyP3 · MintPy on GitHub Actions" + (folder.kind === "tsf" ? " · Copernicus (water area)" : ""),
+        period: `${folder.periodStart || "–"} → ${folder.periodEnd || "ongoing"}`, engine: "ASF HyP3 · INSAR_ISCE_MULTI_BURST",
         settings: last ? `${RES[last.looks]}, each pass with the next ${last.depth}` : "Not planned yet" },
       history,
       jobs,
     };
   }, [real, fallbackManage, folder, jobs, plans, credits, isAdmin, buildLatest, buildStatus, buildMeta, buildRow]);
 
+  const busyReason = real && (jobs.some((j) => j.status_code === "PENDING" || j.status_code === "RUNNING") || buildLatest?.status === "running")
+    ? "A run is in progress: pricing a second update over it would be a second claim on the same credits." : "";
   const openPlan = () => {
     if (!real) { setNotice("Create a folder with New folder first; then plan its processing here."); return; }
     if (!isAdmin) { setNotice("Only an admin can plan processing."); return; }
+    if (busyReason) { setNotice(busyReason); return; }
     setNotice(""); setPlanning({ status: "idle" }); setOptions(true);
   };
 
@@ -149,5 +167,5 @@ export function useFolderProcessing(folder, isAdmin, fallbackManage, build = nul
     refresh();
   };
 
-  return { manage, openPlan, plan, setPlan, notice, setNotice, confirm, options, setOptions, planning, requestPlan, folder: real ? folder : null };
+  return { manage, openPlan, busyReason, plan, setPlan, notice, setNotice, confirm, options, setOptions, planning, requestPlan, folder: real ? folder : null };
 }

@@ -6,6 +6,27 @@ import { btn, popStyle, inputStyle } from "./theme";
 import { Segmented, ValueList, Dot } from "./ui";
 import { usePersistentSize, usePersistent } from "./usePersistent";
 import PondChart from "./PondChart";
+import Map, { Source, Layer } from "react-map-gl/maplibre";
+import { basemapStyle } from "./basemaps";
+
+/** The selected item's own position (a pin), or the folder's extent for an area item. */
+function MiniMap({ t, item, bounds }) {
+  const style = useMemo(() => basemapStyle("s2cloudless", t.map, t.dark), [t.map, t.dark]);
+  if (!item || (item.lng == null && !bounds)) return null;
+  const point = item.lng != null ? { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [item.lng, item.lat] } } : null;
+  return (
+    <div style={{ position: "absolute", inset: 0 }}>
+      <Map key={item.id} mapStyle={style} interactive={false} attributionControl={false} maplibreLogo={false}
+        initialViewState={point ? { longitude: item.lng, latitude: item.lat, zoom: 14 } : { bounds, fitBoundsOptions: { padding: 20 } }}>
+        {point && (
+          <Source id="mini-pin" type="geojson" data={point}>
+            <Layer id="mini-pin-dot" type="circle" paint={{ "circle-radius": 6, "circle-color": item.color || "#CC2E2E", "circle-stroke-color": "#fff", "circle-stroke-width": 2 }} />
+          </Source>
+        )}
+      </Map>
+    </div>
+  );
+}
 
 /**
  * Analysis tab (spec v9 section 2, mockup 2_analysis/Q1): items table grouped Needs attention /
@@ -92,7 +113,9 @@ export function SetTriggerDialog({ t, item, noiseFloor, onCancel, onSave }) {
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button style={btn(t)} onClick={() => setChecked(true)}>Would this have fired?</button>
           <button style={btn(t)} onClick={onCancel}>Cancel</button>
-          <button style={{ ...btn(t, "primary"), opacity: valid ? 1 : 0.45 }} disabled={!valid} onClick={() => onSave({ ...f, value: Number(f.value), itemId: item?.id })}>Save</button>
+          <button style={{ ...btn(t, "primary"), opacity: valid && onSave ? 1 : 0.45 }} disabled={!valid || !onSave}
+            title={onSave ? "" : "Saving triggers is not built yet; the check above works."}
+            onClick={() => onSave({ ...f, value: Number(f.value), itemId: item?.id })}>Save</button>
         </div>
       </div>
     </div>
@@ -126,8 +149,16 @@ export default function AnalysisTab({ t, data, selection, setSelection, onOpenMa
 
   const rows = data.items.filter((i) => types.includes(i.type) && (!q || i.name.toLowerCase().includes(q.toLowerCase())));
   // The Pond is its own subject: optical, in hectares and metres, never mixed into LOS groups.
-  const los = rows.filter((i) => i.type !== "pond");
-  const groups = [["Needs attention", los.filter(needsAttention)], ["Normal", los.filter((i) => !needsAttention(i))], ["Pond", rows.filter((i) => i.type === "pond")]];
+  // Owner's groups (ACCEPTANCE-v9): an item nobody has set a rule on is never counted as OK.
+  // Fastest first by |velocity|; rows with no rate last.
+  const bySpeed = (a, b) => (a.velocity == null) - (b.velocity == null) || Math.abs(b.velocity ?? 0) - Math.abs(a.velocity ?? 0);
+  const los = rows.filter((i) => i.type !== "pond").sort(bySpeed);
+  const groups = [
+    ["Needs attention", los.filter((i) => i.status && needsAttention(i))],
+    ["No rule set", los.filter((i) => !i.status)],
+    ["Within limits", los.filter((i) => i.status && !needsAttention(i))],
+    ["Pond", rows.filter((i) => i.type === "pond")],
+  ];
   const sel = data.items.find((i) => i.id === selection.itemId) || null;
   const selPond = sel?.type === "pond" && pondViews ? pondViews.latest.find((x) => x.f.id === sel.facilityId) : null;
   const ctx = data.context;
@@ -237,8 +268,11 @@ export default function AnalysisTab({ t, data, selection, setSelection, onOpenMa
         </table>
       </div>
 
-      <div onMouseDown={startDrag} title="Drag to resize" style={{ height: 5, cursor: "row-resize", borderTop: `1px solid ${t.border}` }} />
-      <div style={{ height: chartH, display: "flex", gap: 0, minHeight: 0, padding: "10px 16px 14px" }}>
+      {!sel && data.items.length > 0 && (
+        <div style={{ borderTop: `1px solid ${t.border}`, padding: "10px 16px", color: t.sub, fontSize: 13 }}>Select a row to see its series.</div>
+      )}
+      {sel && <div onMouseDown={startDrag} title="Drag to resize" style={{ height: 5, cursor: "row-resize", borderTop: `1px solid ${t.border}` }} />}
+      {sel && <div style={{ height: chartH, display: "flex", gap: 0, minHeight: 0, padding: "10px 16px 14px" }}>
         <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, gap: 8 }}>
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
             {selPond ? (
@@ -262,9 +296,10 @@ export default function AnalysisTab({ t, data, selection, setSelection, onOpenMa
                 <LineChart data={series}>
                   <CartesianGrid stroke={t.border} vertical={false} />
                   <XAxis dataKey="date" stroke={t.sub} fontSize={11} tickLine={false} axisLine={false} />
-                  <YAxis stroke={t.sub} fontSize={11} tickLine={false} axisLine={false} />
+                  <YAxis stroke={t.sub} fontSize={11} tickLine={false} axisLine={false} width={46}
+                    label={{ value: chartTab === "Displacement" ? "mm" : chartTab === "Velocity" ? "mm/yr" : "yr/mm", angle: -90, position: "insideLeft", fill: t.sub, fontSize: 11 }} />
                   <Tooltip contentStyle={{ background: t.card, border: `1px solid ${t.border2}`, borderRadius: 8, fontSize: 12 }} />
-                  <Line dataKey="value" stroke={sel?.color || t.err} strokeWidth={1.75} dot={false} connectNulls={false} />
+                  <Line dataKey="value" name={chartTab === "Displacement" ? "mm, line of sight" : chartTab} stroke={sel?.color || t.err} strokeWidth={1.75} dot={{ r: 2 }} connectNulls={false} />
                 </LineChart>
               </ResponsiveContainer>
             ) : <div style={{ color: t.sub, fontSize: 13, padding: 12 }}>{sel ? "No series for this item." : "Select a row to see its series."}</div>}
@@ -272,12 +307,13 @@ export default function AnalysisTab({ t, data, selection, setSelection, onOpenMa
         </div>
         <div onMouseDown={startDragW} title="Drag to resize" style={{ width: 16, cursor: "col-resize" }} />
         <div style={{ width: mapW, display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ flex: 1, minHeight: 90, background: t.map, borderRadius: 10, position: "relative", display: "grid", placeItems: "center", color: t.sub, fontSize: 13 }}>
-            {sel ? "" : "No item selected"}
+          <div style={{ flex: 1, minHeight: 90, background: t.map, borderRadius: 10, position: "relative", display: "grid", placeItems: "center", color: t.sub, fontSize: 13, overflow: "hidden" }}>
+            <MiniMap t={t} item={sel} bounds={data.bounds} />
             <button style={{ ...btn(t, "text"), position: "absolute", top: 8, right: 8, height: 24, background: t.card, borderRadius: 6, padding: "0 8px", fontSize: 12 }} disabled={!sel} onClick={onOpenMap}>
               Open on map <FiArrowUpRight size={12} />
             </button>
-            {sel && <span style={{ position: "absolute", left: 8, bottom: 8, background: t.card, color: t.text, borderRadius: 6, padding: "3px 8px", fontSize: 12 }}>{sel.name}</span>}
+            {sel && <span style={{ position: "absolute", left: 8, bottom: 8, background: t.card, color: t.text, borderRadius: 6, padding: "3px 8px", fontSize: 12 }}>
+              {sel.lng != null ? sel.name : sel.type === "area" ? `${sel.name} · the folder outline` : `${sel.name} · no position`}</span>}
           </div>
           <ValueList t={t} rows={selPond ? [
             ["Water area", selPond.measured ? `${Number(selPond.measured.area_ha).toFixed(1)} ha${selPond.measured.area_uncertainty_ha != null ? ` ± ${Number(selPond.measured.area_uncertainty_ha).toFixed(1)}` : ""}` : null],
@@ -287,13 +323,14 @@ export default function AnalysisTab({ t, data, selection, setSelection, onOpenMa
           ] : [
             ["Velocity", sel?.velocity != null ? `${sel.velocity} mm/yr` : null],
             ["Displacement", sel?.displacement != null ? `${sel.displacement} mm` : null],
+            ["Measured", sel?.measured ?? null],
             ["Confidence", sel?.confidence ?? null],
           ]} />
         </div>
-      </div>
+      </div>}
       {trigger && (
         <SetTriggerDialog t={t} item={trigger} noiseFloor={data.quality?.noiseFloor}
-          onCancel={() => setTrigger(null)} onSave={(v) => { setTrigger(null); onSaveTrigger?.(v); }} />
+          onCancel={() => setTrigger(null)} onSave={onSaveTrigger ? (v) => { setTrigger(null); onSaveTrigger(v); } : null} />
       )}
     </div>
   );

@@ -80,11 +80,19 @@ test("a built folder shows its layer, passes, average, quality and status", asyn
   render(<PerigeeApp />);
   expect(await screen.findByText("2026-01-01 → 2026-07-01 · 3 passes")).toBeInTheDocument();
   expect(screen.getByTestId("source-image")).toHaveAttribute("data-url", "https://signed/velocity.png");
+  // Products this build does not publish are disabled and say why; Velocity and Signal are open.
+  expect(screen.getByRole("tab", { name: "Velocity" })).not.toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByRole("tab", { name: "Signal quality" })).not.toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(screen.getByRole("tab", { name: "Acceleration" }));
+  expect(screen.getByText("Acceleration is not published for this folder yet.")).toBeInTheDocument();
   // The time control's default window (last 18 weeks) holds 2 of the 3 passes.
   expect(screen.getByTestId("time-summary")).toHaveTextContent("126 d · 2 passes");
 
   fireEvent.click(screen.getByRole("tab", { name: "Analysis" }));
   expect(screen.getByText("Folder average (inside the outline)")).toBeInTheDocument();
+  // No trigger has been set on it, so it is never counted as within limits.
+  expect(screen.getByText("No rule set · 1")).toBeInTheDocument();
+  expect(screen.queryByText(/Within limits/)).not.toBeInTheDocument();
   expect(screen.getByText(/relative to MintPy auto|LOS · track 98-A/)).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("tab", { name: "Quality" }));
@@ -92,5 +100,5 @@ test("a built folder shows its layer, passes, average, quality and status", asyn
   expect(screen.getByText(/75 % of the outline is measured; median temporal coherence 0.82/)).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("tab", { name: "Manage" }));
-  expect(await screen.findByText("Published")).toBeInTheDocument();
+  expect((await screen.findAllByText("Published")).length).toBeGreaterThanOrEqual(2); // the headline and the track tile
 }, 30000);

@@ -3,13 +3,15 @@ import React from "react";
 import { btn, cardStyle } from "./theme";
 import { ValueList, Dot } from "./ui";
 import PondChart from "./PondChart";
-import PondImages from "./PondImages";
+import PondScenes from "./PondScenes";
+import { crestCaption, widthVerdict } from "@/lib/perigee/beach";
 
 /**
  * Pond details (Perigee `ponddetails`): reached from the Map's Ponding panel, not a tab.
  * Per facility: latest measured area with its uncertainty, beach, clear share and quality,
- * and the reason when the newest date could not be measured. Then the series, the scenes
- * used or refused, and every measurement. Sentinel-2 L2A, optical: cloud stops a reading.
+ * and the reason when the newest date could not be measured. Then the series, the scenes by
+ * month (the owner's 3 × 2 grid from the water body report), the scenes used or refused, and
+ * every measurement. Sentinel-2 L2A, optical: cloud stops a reading.
  */
 const fmt = (v, d = 1) => (v == null ? null : Number(v).toFixed(d));
 const h3 = (t) => ({ margin: "0 0 10px", fontSize: 15, fontWeight: 600, color: t.text });
@@ -32,7 +34,7 @@ export default function PondDetails({ t, pond, views, folderName, onBack }) {
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 16 }}>
-        {views.latest.map(({ f, measured, last, count }) => (
+        {views.latest.map(({ f, measured, last, count, beach, prevBeach }) => (
           <div key={f.id} style={card} data-testid="pond-facility">
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}><Dot color={f.color} size={10} />{f.key}</div>
             {measured ? (
@@ -43,7 +45,8 @@ export default function PondDetails({ t, pond, views, folderName, onBack }) {
             ) : <div style={{ color: t.warn, margin: "6px 0" }}>No measured date yet</div>}
             <ValueList t={t} rows={[
               ["Measured", measured?.date],
-              ["Narrowest beach", measured?.beach_min_m != null ? `${fmt(measured.beach_min_m, 0)} m${measured.beach_uncertainty_m != null ? ` ± ${fmt(measured.beach_uncertainty_m, 0)}` : ""}` : null],
+              ["Narrowest beach", beach ? `${fmt(beach.beach_min_m, 0)} m ± ${fmt(beach.beach_uncertainty_m, 0)} · ${beach.date}` : f.crest_geojson ? "No water reached from the crest" : "No crest line yet"],
+              ...(beach ? [["", crestCaption(f.crest_source)], ["Since the last width", widthVerdict(beach, prevBeach, f.smallest_change_m)?.words ?? "First width"]] : []),
               ["Clear over facility", measured?.clear_pct != null ? `${fmt(measured.clear_pct, 0)} %` : null],
               ["Quality", measured?.quality],
               ["Dates on record", count],
@@ -65,8 +68,8 @@ export default function PondDetails({ t, pond, views, folderName, onBack }) {
       </div>
 
       <div style={card}>
-        <h3 style={h3(t)}>Images</h3>
-        <PondImages t={t} images={pond.images || []} dates={views.imageDates} />
+        <h3 style={h3(t)}>Water extent by month</h3>
+        <PondScenes t={t} facilities={pond.facilities} measurements={pond.measurements} />
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "minmax(320px, 1fr) minmax(420px, 1.4fr)", gap: 16, alignItems: "start" }}>

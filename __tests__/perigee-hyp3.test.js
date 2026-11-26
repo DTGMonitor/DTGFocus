@@ -75,7 +75,7 @@ jest.mock("@/lib/perigee/hyp3", () => ({
   jobColumns: (j) => ({ hyp3_job_id: j.job_id, name: j.name, status_code: j.status_code, credit_cost: j.credit_cost }),
 }));
 
-const { POST } = require("@/app/api/perigee/plan/submit/route");
+import { POST } from "@/app/api/perigee/plan/submit/route"; // jest.mock calls above are hoisted over this
 
 const PLAN_ID = "11111111-1111-1111-1111-111111111111";
 function seedPlan(over = {}) {

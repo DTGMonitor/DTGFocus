@@ -1,13 +1,11 @@
 "use client";
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import Map, { Source, Layer } from "react-map-gl/maplibre";
-import "maplibre-gl/dist/maplibre-gl.css";
-import { FiCheck, FiRotateCcw, FiTrash2, FiUpload } from "react-icons/fi";
+import React, { useEffect, useState } from "react";
+import { FiCheck } from "react-icons/fi";
 import { supabase } from "@/lib/supabaseClient";
 import { btn, cardStyle, inputStyle } from "./theme";
-import { Segmented, ValueList } from "./ui";
-import { basemapStyle } from "./basemaps";
-import { outlineProblem, polygonAreaHa, polygonBounds, polygonFromVertices } from "@/lib/perigee/geo";
+import { ValueList } from "./ui";
+import OutlineEditor from "./OutlineEditor";
+import { outlineProblem, polygonAreaHa } from "@/lib/perigee/geo";
 
 /**
  * New folder (the owner's wizard, newfolder.js): Location · Coverage · Period · Settings ·
@@ -25,16 +23,6 @@ const KINDS = [
 ];
 const yearAgo = () => new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
 const today = () => new Date().toISOString().slice(0, 10);
-
-/** The first Polygon in an uploaded GeoJSON (Feature, FeatureCollection, geometry, MultiPolygon). */
-function firstPolygon(gj) {
-  if (!gj) return null;
-  if (gj.type === "FeatureCollection") { for (const f of gj.features || []) { const p = firstPolygon(f); if (p) return p; } return null; }
-  if (gj.type === "Feature") return firstPolygon(gj.geometry);
-  if (gj.type === "Polygon") return { type: "Polygon", coordinates: gj.coordinates.map((r) => r.map(([x, y]) => [x, y])) };
-  if (gj.type === "MultiPolygon" && gj.coordinates[0]) return { type: "Polygon", coordinates: gj.coordinates[0].map((r) => r.map(([x, y]) => [x, y])) };
-  return null;
-}
 
 async function searchCoverage(geometry, start, end) {
   const r = await fetch("/api/perigee/s1/search", {
@@ -93,27 +81,21 @@ export default function NewFolderWizard({ t, onCancel, onCreated }) {
   const [siteId, setSiteId] = useState("");
   const [name, setName] = useState("");
   const [kind, setKind] = useState("wall");
-  const [vertices, setVertices] = useState([]);
-  const [uploaded, setUploaded] = useState(null);
+  const [outline, setOutline] = useState(null);
+  const [flyTo, setFlyTo] = useState(null);
   const [coverage, setCoverage] = useState({ status: "idle" });
   const [period, setPeriod] = useState({ start: yearAgo(), end: "", status: "idle" });
   const [pondName, setPondName] = useState("TSF 1");
   const [autoWater, setAutoWater] = useState(true);
   const [creating, setCreating] = useState({ status: "idle" });
-  const [base, setBase] = useState("s2cloudless");
-  const [hasSatellite, setHasSatellite] = useState(false);
-  const mapRef = useRef(null);
-  const fileRef = useRef(null);
 
   useEffect(() => {
     let live = true;
     supabase.from("clients").select("id, site_name, latitude, longitude").order("site_name")
       .then(({ data }) => { if (live) setSites(data || []); });
-    fetch("/api/basemap/status").then((r) => (r.ok ? r.json() : {})).then((s) => { if (live) setHasSatellite(!!s.mapbox); }).catch(() => {});
     return () => { live = false; };
   }, []);
 
-  const outline = uploaded || polygonFromVertices(vertices);
   const problem = outlineProblem(outline);
   const areaHa = outline && !problem ? polygonAreaHa(outline) : null;
   const site = sites.find((s) => String(s.id) === String(siteId));
@@ -129,16 +111,6 @@ export default function NewFolderWizard({ t, onCancel, onCreated }) {
   ];
   let reachable = 0;
   while (reachable < 4 && valid[reachable]) reachable++;
-
-  const mapStyle = useMemo(() => basemapStyle(base, t.map, t.dark), [base, t.map, t.dark]);
-  const drawn = useMemo(() => ({
-    type: "FeatureCollection",
-    features: [
-      ...(outline ? [{ type: "Feature", properties: {}, geometry: outline }] : []),
-      ...(!uploaded && vertices.length < 3 && vertices.length > 1 ? [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: vertices } }] : []),
-      ...(!uploaded ? vertices.map((v) => ({ type: "Feature", properties: { vertex: 1 }, geometry: { type: "Point", coordinates: v } })) : []),
-    ],
-  }), [outline, uploaded, vertices]);
 
   const runCoverage = async () => {
     setCoverage({ status: "loading" });
@@ -159,24 +131,8 @@ export default function NewFolderWizard({ t, onCancel, onCreated }) {
 
   const onPickSite = (id) => {
     setSiteId(id);
-    const s = sites.find((x) => String(x.id) === String(id));
-    if (s?.latitude != null && s?.longitude != null) mapRef.current?.flyTo({ center: [s.longitude, s.latitude], zoom: 13, duration: 800 });
-  };
-  const [uploadError, setUploadError] = useState("");
-  const onUpload = async (file) => {
-    try {
-      const text = await new Promise((ok, fail) => {
-        const r = new FileReader();
-        r.onload = () => ok(String(r.result)); r.onerror = () => fail(new Error("the file could not be read"));
-        r.readAsText(file);
-      });
-      const poly = firstPolygon(JSON.parse(text));
-      if (!poly) throw new Error("no polygon in that file");
-      setUploaded(poly); setVertices([]); setUploadError("");
-      const b = polygonBounds(poly);
-      if (b) mapRef.current?.fitBounds(b, { padding: 60, duration: 600 });
-      setCoverage({ status: "idle" }); setPeriod((p) => ({ ...p, status: "idle" }));
-    } catch (e) { setUploaded(null); setUploadError(`Could not read the outline: ${e.message}. Upload a GeoJSON polygon.`); }
+    const st = sites.find((x) => String(x.id) === String(id));
+    if (st?.latitude != null && st?.longitude != null) setFlyTo({ center: [st.longitude, st.latitude] });
   };
   const resetSearches = () => { setCoverage({ status: "idle" }); setPeriod((p) => ({ ...p, status: "idle" })); };
 
@@ -229,59 +185,29 @@ export default function NewFolderWizard({ t, onCancel, onCreated }) {
       </div>
 
       {step === 0 && (
-        <div style={{ flex: 1, display: "flex", minHeight: 0 }}>
-          <div style={{ width: 320, padding: 16, display: "flex", flexDirection: "column", gap: 14, overflow: "auto", background: t.card, borderRight: `1px solid ${t.border}` }}>
-            <label style={lab}>Site
-              <select aria-label="Site" style={inp} value={siteId} onChange={(e) => onPickSite(e.target.value)}>
-                <option value="">Choose a site</option>
-                {sites.map((s) => <option key={s.id} value={s.id}>{s.site_name}</option>)}
-              </select>
-            </label>
-            <label style={lab}>Folder name
-              <input aria-label="Folder name" style={inp} value={name} placeholder="e.g. North wall" onChange={(e) => setName(e.target.value)} />
-            </label>
-            <div style={lab}>What is it?
-              {KINDS.map(([k, l, d]) => (
-                <label key={k} style={{ display: "flex", gap: 8, alignItems: "flex-start", color: t.text, fontSize: 13, padding: "4px 0", cursor: "pointer" }}>
-                  <input type="radio" name="kind" checked={kind === k} onChange={() => { setKind(k); resetSearches(); }} style={{ accentColor: t.accentFill, marginTop: 2 }} />
-                  <span><b style={{ fontWeight: 600 }}>{l}</b><br /><span style={{ color: t.sub, fontSize: 12 }}>{d}</span></span>
-                </label>
-              ))}
-            </div>
-            <div style={{ ...lab, gap: 8 }}>Outline
-              <span style={{ color: t.text, fontSize: 12, lineHeight: 1.5 }}>Click the map to add corners, or upload a GeoJSON polygon. {kind === "tsf" && "For a TSF, outline the pond area you want measured."}</span>
-              <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                <button style={btn(t)} disabled={!vertices.length} onClick={() => { setVertices(vertices.slice(0, -1)); resetSearches(); }}><FiRotateCcw size={13} />Undo</button>
-                <button style={btn(t)} disabled={!vertices.length && !uploaded} onClick={() => { setVertices([]); setUploaded(null); resetSearches(); }}><FiTrash2 size={13} />Clear</button>
-                <button style={btn(t)} onClick={() => fileRef.current?.click()}><FiUpload size={13} />Upload</button>
-                <input ref={fileRef} type="file" accept=".geojson,.json,application/geo+json,application/json" hidden
-                  onChange={(e) => { const f = e.target.files?.[0]; if (f) onUpload(f); e.target.value = ""; }} />
-              </span>
-              {uploadError && <span role="alert" style={{ fontSize: 12, color: t.err }}>{uploadError}</span>}
-              <span role="status" style={{ fontSize: 12, color: problem ? t.warn : t.ok }}>
-                {problem ||`Outline: ${areaHa.toLocaleString(undefined, { maximumFractionDigits: 1 })} ha`}
-              </span>
-            </div>
-          </div>
-          <div style={{ flex: 1, position: "relative" }}>
-            <Map ref={mapRef} initialViewState={{ longitude: 118, latitude: -2, zoom: 3.5 }} mapStyle={mapStyle}
-              maplibreLogo={false} attributionControl={false} cursor={uploaded ? "grab" : "crosshair"} doubleClickZoom={false}
-              onClick={(e) => { if (!uploaded) { setVertices([...vertices, [Number(e.lngLat.lng.toFixed(6)), Number(e.lngLat.lat.toFixed(6))]]); resetSearches(); } }}>
-              <Source id="draw" type="geojson" data={drawn}>
-                <Layer id="draw-fill" type="fill" filter={["==", ["geometry-type"], "Polygon"]} paint={{ "fill-color": "#3FB8C8", "fill-opacity": 0.2 }} />
-                <Layer id="draw-line" type="line" filter={["!=", ["geometry-type"], "Point"]} paint={{ "line-color": "#3FB8C8", "line-width": 2 }} />
-                <Layer id="draw-pts" type="circle" filter={["==", ["geometry-type"], "Point"]} paint={{ "circle-radius": 4, "circle-color": "#fff", "circle-stroke-color": "#0B6E78", "circle-stroke-width": 2 }} />
-              </Source>
-            </Map>
-            <div style={{ position: "absolute", top: 12, left: 12 }}>
-              <Segmented t={t} size="sm" value={base} onChange={setBase}
-                options={[["s2cloudless", "Sentinel-2 cloudless"], ["satellite", "Satellite", !hasSatellite, "Not configured"], ["plain", "Plain"]]} />
-            </div>
-            <div style={{ position: "absolute", bottom: 6, right: 10, fontSize: 10.5, color: t.sub, background: t.card, padding: "1px 6px", borderRadius: 4 }}>
-              {base === "satellite" ? "© Mapbox © Maxar" : base === "s2cloudless" ? "Sentinel-2 cloudless 2016 by EOX (CC BY 4.0)" : ""}
-            </div>
-          </div>
-        </div>
+        <OutlineEditor t={t} onChange={(g) => { setOutline(g); resetSearches(); }} flyTo={flyTo}
+          hint={kind === "tsf" ? "For a TSF, outline the pond area you want measured." : ""}
+          sidebar={(
+            <>
+              <label style={lab}>Site
+                <select aria-label="Site" style={inp} value={siteId} onChange={(e) => onPickSite(e.target.value)}>
+                  <option value="">Choose a site</option>
+                  {sites.map((st) => <option key={st.id} value={st.id}>{st.site_name}</option>)}
+                </select>
+              </label>
+              <label style={lab}>Folder name
+                <input aria-label="Folder name" style={inp} value={name} placeholder="e.g. North wall" onChange={(e) => setName(e.target.value)} />
+              </label>
+              <div style={lab}>What is it?
+                {KINDS.map(([k, l, d]) => (
+                  <label key={k} style={{ display: "flex", gap: 8, alignItems: "flex-start", color: t.text, fontSize: 13, padding: "4px 0", cursor: "pointer" }}>
+                    <input type="radio" name="kind" checked={kind === k} onChange={() => { setKind(k); resetSearches(); }} style={{ accentColor: t.accentFill, marginTop: 2 }} />
+                    <span><b style={{ fontWeight: 600 }}>{l}</b><br /><span style={{ color: t.sub, fontSize: 12 }}>{d}</span></span>
+                  </label>
+                ))}
+              </div>
+            </>
+          )} />
       )}
 
       {step > 0 && (

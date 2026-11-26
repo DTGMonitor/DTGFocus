@@ -14,10 +14,13 @@ import PlanSheet from "./PlanSheet";
 import { useFolderProcessing } from "./processing";
 import PondDetails from "./PondDetails";
 import NewFolderWizard from "./NewFolderWizard";
+import FolderAdmin, { EditFolderSheet, PondSheet, CrestSheet, Confirm } from "./FolderAdmin";
+import GenerateSheet from "./report/GenerateSheet";
 import { usePondSite, usePondViews, pondReports } from "./pond";
 import { usePerigeeFolders } from "./folders";
 import { useFolderBuild, pointAt, rate } from "./build";
 import { useUserSite } from "@/components/Reusable/useUserSite";
+import { supabase } from "@/lib/supabaseClient";
 
 /**
  * Perigee (InSAR deformation) inside DTG Focus, built to the approved v9 spec and mockups
@@ -62,7 +65,7 @@ function fromBuild(fb, folder) {
         folderName: folder.name, grade: null,
         summary: `Built from ${s.pairs} pairs over ${s.dates} dates. ${s.coverage_pct ?? "–"} % of the outline is measured; median temporal coherence ${s.temporal_coherence_median ?? "–"}. Not graded: Perigee's grading is not connected yet.`,
         counts: {}, updated: String(fb.build.finished_at || "").slice(0, 10), span, satellite: "Sentinel-1 (HyP3 multi-burst)",
-        coverage: s.coverage_pct, coverageNote: "Share of the outline with a measurement (temporal coherence at least 0.7).",
+        coverage: s.coverage_pct, coverageNote: s.coverage_pct != null ? `${s.coverage_pct} % has a reading · ${Math.round((100 - s.coverage_pct) * 10) / 10} % never measured (temporal coherence under 0.7).` : null,
         actions: [],
         provenance: { method: meth.engine, codeVersion: meth.mintpy ? `MintPy ${meth.mintpy}` : "MintPy", mode: `${meth.looks || "–"} looks · each pass with the next ${meth.depth || "–"}`, reference: ref, filedUnder: folder.name },
         checks: [
@@ -72,7 +75,7 @@ function fromBuild(fb, folder) {
           { name: "Velocity spread", status: "", reason: `5th–95th percentile ${s.velocity_p5_mm_yr ?? "–"} to ${s.velocity_p95_mm_yr ?? "–"} mm/yr` },
           { name: "Corrections", status: "", reason: `troposphere ${meth.troposphere}, ramp ${meth.deramp}, topographic residual ${meth.topographic_residual}` },
         ],
-        history: [],
+        history: [{ when: String(fb.build.finished_at || "").slice(0, 16).replace("T", " "), what: `Time series published: ${s.pairs} pairs, ${s.dates} dates`, who: "perigee-worker (GitHub Actions)" }],
       },
     },
   };
@@ -150,6 +153,9 @@ export default function PerigeeApp({ initialTab = "Map", dataOverride }) {
   const [time, setTime] = useState({ mode: "last", amount: 18, unit: "weeks", cursor: base.passes.at(-1)?.date || null });
   const [selection, setSelection] = useState({ itemId: null });
   const [tool, setTool] = useState("Pin");
+  const [panelRequest, setPanelRequest] = useState(null);
+  // Changing a folder (admins): { type: "folder" | "pond" | "deletePond" | "deleteFolder", pond? }
+  const [folderEdit, setFolderEdit] = useState(null); // Row 2 "Layers" opens the Map's Layers panel
   const [bell, setBell] = useState(false);
   const [notice, setNotice] = useState("");
   // Manage: the folder's HyP3 plans and jobs; plan → typed-total confirm → submit (admins).
@@ -179,16 +185,23 @@ export default function PerigeeApp({ initialTab = "Map", dataOverride }) {
     setOpenFolders(rest);
     if (activeFolder === id) setActiveFolder(rest[0] || null);
   };
-  const soon = (what) => setNotice(`${what} needs Perigee data, which is not connected yet.`);
 
   // [label, onClick, kind]; Map tools are a selectable set (the active one is tinted, as in T1).
   const mapTool = (name) => () => setTool(name);
+  // [label, onClick, kind, disabledReason]. Only controls that work are drawn (the owner's
+  // rule in ACCEPTANCE-v9: a control that cannot work looks exactly like one that is broken).
+  // Removed for now: Area, Measure, Export (Map); Save view, Pop out (Analysis); Recheck,
+  // Export QC report (Quality); Edit area & period (Manage).
+  const running = managePlan.busyReason;
   const actions = {
-    Map: [["Select", mapTool("Select"), "tool"], ["Pin", mapTool("Pin"), "tool"], ["Area", mapTool("Area"), "tool"], ["Measure", mapTool("Measure"), "tool"], ["Layers"], ["Export"]],
-    Analysis: [["Save view"], ["Pop out"], ["Export CSV", data.items.length ? () => exportItemsCsv(data.items) : null]],
-    Quality: [["Recheck"], ["Export QC report"]],
+    Map: [["Select", mapTool("Select"), "tool"], ["Pin", mapTool("Pin"), "tool"], ["Layers", () => setPanelRequest((r) => ({ tab: "Layers", n: (r?.n || 0) + 1 }))]],
+    Analysis: [["Export CSV", data.items.length ? () => exportItemsCsv(data.items) : null, null, data.items.length ? "" : "No items to export yet"]],
+    Quality: [],
     Reports: [],
-    Manage: [["Edit area & period", () => setNotice("Editing a folder's area or period is not built yet. Create a new folder with the + menu.")], ["Plan update", managePlan.openPlan, "primary"]],
+    Manage: [
+      ...(isAdmin && managePlan.folder ? [["Edit area & period", () => setFolderEdit({ type: "folder" }), null, running ? "A run is in progress; change the area when it has finished." : ""]] : []),
+      ["Plan update", managePlan.openPlan, "primary", running],
+    ],
   }[tab];
 
   return (
@@ -236,7 +249,9 @@ export default function PerigeeApp({ initialTab = "Map", dataOverride }) {
           )}
         </div>
         <span style={{ height: 44, display: "flex", alignItems: "center", fontSize: 12, color: t.sub }}>
-          {folder?.kind === "tsf" ? "Pond · Sentinel-2 optical" : folder ? <>Relative velocity · <span style={{ color: t.warn }}>&nbsp;preliminary</span></> : "No product"}
+          {/* Read from what the folder actually publishes, never assumed. */}
+          {built ? <>Velocity · line of sight · <span style={{ color: t.warn }}>&nbsp;preliminary</span></>
+            : folder?.kind === "tsf" ? "Pond · Sentinel-2 optical" : folder ? "No published product yet" : "No product"}
         </span>
       </div>
 
@@ -251,11 +266,12 @@ export default function PerigeeApp({ initialTab = "Map", dataOverride }) {
           ))}
         </div>
         <span style={{ marginLeft: "auto", display: "flex", gap: 2, alignItems: "center" }}>
-          {actions.map(([labelText, fn, kind]) => {
+          {actions.map(([labelText, fn, kind, why]) => {
             const Icon = ICONS[labelText];
             const style = kind === "primary" ? btn(t, "primary") : btn(t, "ghost", kind === "tool" && tool === labelText);
             return (
-              <button key={labelText} style={{ ...style, fontSize: kind === "primary" ? 13 : 12 }} onClick={fn || (() => soon(labelText))}>
+              <button key={labelText} style={{ ...style, fontSize: kind === "primary" ? 13 : 12, opacity: why ? 0.45 : 1 }}
+                disabled={!!why} title={why || ""} onClick={fn || undefined}>
                 {Icon && <Icon size={14} />}{labelText}
               </button>
             );
@@ -285,15 +301,58 @@ export default function PerigeeApp({ initialTab = "Map", dataOverride }) {
           <>
             {tab === "Map" && <MapTab key={activeFolder || "none"} t={t} data={data} selection={selectionWithTime} onOpenAnalysis={() => setTab("Analysis")}
               pond={pond} pondViews={pondViews} onPondDetails={() => setScreen("pond")}
-              folder={folder} onMeasureNow={measureNow} measureStatus={measuring} build={fbuild} onMapClick={pinAt} tool={tool} />}
+              folder={folder} onMeasureNow={measureNow} measureStatus={measuring} build={fbuild} onMapClick={pinAt} tool={tool} panelRequest={panelRequest} />}
             {tab === "Analysis" && <AnalysisTab t={t} data={data} selection={selectionWithTime} setSelection={setSelection} onOpenMap={() => setTab("Map")}
-              onSaveTrigger={() => soon("Saving a trigger")} pond={pond} pondViews={pondViews} />}
+              pond={pond} pondViews={pondViews} />}
           </>
         )}
         {tab === "Quality" && <QualityTab t={t} data={data} onOpenMap={() => setTab("Map")} />}
-        {tab === "Reports" && <ReportsTab t={t} data={data} />}
-        {tab === "Manage" && <ManageTab t={t} data={{ ...data, manage: managePlan.manage }} planState={managePlan} onConfirmSpend={managePlan.confirm} />}
+        {tab === "Reports" && <ReportsTab t={t} data={data} isAdmin={isAdmin} onDeleted={() => setPondRefresh((n) => n + 1)}
+          onGenerate={isAdmin && folder?.kind === "tsf" && !folder.legacy && pond?.status === "ready" && pond.measurements.length ? () => setFolderEdit({ type: "report" }) : null} />}
+        {tab === "Manage" && <ManageTab t={t} data={{ ...data, manage: managePlan.manage }} planState={managePlan} onConfirmSpend={managePlan.confirm}
+          areaPanel={isAdmin && managePlan.folder ? <FolderAdmin t={t} folder={managePlan.folder} pond={pond} manage={managePlan.manage} onEdit={setFolderEdit} /> : null} />}
       </div>
+      {folderEdit?.type === "folder" && managePlan.folder && (
+        <EditFolderSheet t={t} folder={managePlan.folder} hasProcessing={(managePlan.manage?.jobs?.length || 0) > 0}
+          onClose={() => setFolderEdit(null)}
+          onSaved={() => { setFolderEdit(null); reloadFolders(); setNotice("Folder saved."); }} />
+      )}
+      {folderEdit?.type === "pond" && managePlan.folder && (
+        <PondSheet t={t} folder={managePlan.folder} pond={folderEdit.pond}
+          nextOrder={pond?.status === "ready" ? Math.max(-1, ...pond.facilities.map((f) => f.sort_order ?? 0)) + 1 : 0}
+          onClose={() => setFolderEdit(null)}
+          onSaved={(note) => { setFolderEdit(null); setPondRefresh((n) => n + 1); setNotice(note || "Pond saved."); }} />
+      )}
+      {folderEdit?.type === "report" && managePlan.folder && pond?.status === "ready" && (
+        <GenerateSheet t={t} folder={managePlan.folder} pond={pond} onClose={() => setFolderEdit(null)}
+          onDone={(note) => { setFolderEdit(null); setPondRefresh((n) => n + 1); setNotice(note); }} />
+      )}
+      {folderEdit?.type === "crest" && managePlan.folder && (
+        <CrestSheet t={t} folder={managePlan.folder} pond={folderEdit.pond} onClose={() => setFolderEdit(null)}
+          onSaved={(note) => { setFolderEdit(null); setPondRefresh((n) => n + 1); setNotice(note); }} />
+      )}
+      {folderEdit?.type === "deletePond" && (
+        <Confirm t={t} title={`Delete pond ${folderEdit.pond.key}?`} action="Delete pond"
+          body="The pond and all its water measurements are deleted. This cannot be undone."
+          onCancel={() => setFolderEdit(null)}
+          onConfirm={async () => {
+            const { error } = await supabase.from("water_facilities").delete().eq("id", folderEdit.pond.id);
+            if (error) throw new Error(error.message);
+            setFolderEdit(null); setPondRefresh((n) => n + 1); setNotice(`Pond ${folderEdit.pond.key} deleted.`);
+          }} />
+      )}
+      {folderEdit?.type === "deleteFolder" && managePlan.folder && (
+        <Confirm t={t} title={`Delete folder ${managePlan.folder.name}?`} action="Delete folder" typeToConfirm={managePlan.folder.name}
+          body="The folder, its ponds and measurements, plans, HyP3 job records, time series and stored files are all removed. Credits already spent are not refunded. This cannot be undone."
+          onCancel={() => setFolderEdit(null)}
+          onConfirm={async () => {
+            const r = await fetch("/api/perigee/folders", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ folderId: managePlan.folder.id, confirmName: managePlan.folder.name }) });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(j.error || `Delete failed (${r.status})`);
+            const gone = managePlan.folder;
+            setFolderEdit(null); closeFolder(gone.id); reloadFolders(); setTab("Map"); setNotice(`Folder ${gone.name} deleted.`);
+          }} />
+      )}
       {managePlan.options && managePlan.folder && (
         <PlanSheet t={t} folder={managePlan.folder} planning={managePlan.planning} onPlan={managePlan.requestPlan} onCancel={() => managePlan.setOptions(false)} />
       )}

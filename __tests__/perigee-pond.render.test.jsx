@@ -19,7 +19,8 @@ jest.mock("recharts", () => new Proxy({}, {
 }));
 
 const mockTables = {
-  water_facilities: [{ id: 1, site_id: 9, key: "TSF A", sort_order: 0, crest_note: null }],
+  water_facilities: [{ id: 1, site_id: 9, key: "TSF A", sort_order: 0, crest_note: null,
+    outline_geojson: { type: "Polygon", coordinates: [[[121.5, -2.5], [121.51, -2.5], [121.51, -2.49], [121.5, -2.49], [121.5, -2.5]]] } }],
   clients: [{ id: 9, site_name: "Demo" }],
   water_measurements: [
     { facility_id: 1, date: "2026-09-30", area_ha: 12.5, area_uncertainty_ha: 0.4, quality: "Good", reason: null, edge_geojson: null },
@@ -28,7 +29,6 @@ const mockTables = {
   water_scenes: [],
   water_rain: [{ site_id: 9, month: "2026-10-01", rain_mm: 4.2, days_with_data: 29, days_in_period: 31, model: "meteostat", source: "Meteostat daily (station 1)" }],
   water_reports: [{ id: 3, site_id: 9, month: "2026-10-01", pdf_name: "oct.pdf", automatic: true, generated_at: "2026-11-02" }],
-  water_images: [{ date: "2026-09-30", kind: "mndwi", bucket: "Insar", path: "9/2026-09_MNDWI.png" }],
   reports: [{ id: 5, title: "Monthly Deformation Report", filename: "9/005_Demo_Monthly_Report.pdf", category: "deformation", date: "2026-10-02", created_at: "2026-10-02T00:00:00Z" }],
 };
 jest.mock("@/lib/supabaseClient", () => {
@@ -47,7 +47,8 @@ test("a site with a water facility gets a tailings folder with its Pond", async 
   expect(await screen.findByText("Demo tailings")).toBeInTheDocument();
 
   // Map opens on Ponding; no outline stored, so it says so instead of drawing anything.
-  expect(await screen.findByText(/No water edge outline stored yet/)).toBeInTheDocument();
+  // The pond has an outline, so the Map shows its Sentinel-2 scene of the newest measured date.
+  expect(await screen.findByText("Sentinel-2 · 2026-09-30 · water as measured")).toBeInTheDocument();
   expect(screen.getByText(/Rainfall: Meteostat daily/)).toBeInTheDocument();
   expect(screen.getByText(/12\.5 ha ± 0\.4 · 2026-09-30/)).toBeInTheDocument();
 
@@ -55,9 +56,27 @@ test("a site with a water facility gets a tailings folder with its Pond", async 
   const card = screen.getByTestId("pond-facility");
   expect(within(card).getByText(/2026-10-31: not measured — cloud over the facility/)).toBeInTheDocument();
   expect(screen.getAllByText("not measured").length).toBe(1);
-  // Images: the date's MNDWI is signed and shown; kinds with no file say so.
-  expect(await screen.findByAltText("MNDWI 2026-09-30")).toHaveAttribute("src", "https://signed/oct.pdf");
-  expect(screen.getAllByText("None for this date").length).toBe(2);
+  // Water extent by month (the owner's 3 × 2 grid): May to October. September has its scene;
+  // the cloudy October keeps its cell, empty, and says why - never another month's picture.
+  const scenes = screen.getAllByTestId("pond-scene");
+  expect(scenes).toHaveLength(1);
+  // As the report shows it: the true-colour image, the measured water as a fill (at the
+  // slider's value) and as an edge, both from the same water layer.
+  const svg = within(scenes[0]).getByRole("img", { name: "TSF A 2026-09-30" });
+  const layers = [...svg.querySelectorAll("image")].map((i) => i.getAttribute("href"));
+  expect(layers).toEqual([
+    "/api/perigee/pond/scene?facility=1&date=2026-09-30&width=420&layer=true",
+    "/api/perigee/pond/scene?facility=1&date=2026-09-30&width=420&layer=water",
+    "/api/perigee/pond/scene?facility=1&date=2026-09-30&width=420&layer=water",
+  ]);
+  expect(svg.querySelectorAll("image")[1]).toHaveAttribute("opacity", "0.35");
+  fireEvent.change(screen.getByLabelText("Water fill"), { target: { value: "0" } });
+  expect(svg.querySelectorAll("image")[1]).toHaveAttribute("opacity", "0"); // outline only
+  expect(svg.querySelectorAll("image")[2].getAttribute("filter")).toMatch(/^url\(#edge-/);
+  expect(within(scenes[0]).getByText("Sentinel-2 · 2026-09-30")).toBeInTheDocument();
+  expect(within(scenes[0]).getByText("12.5 ha")).toBeInTheDocument();
+  expect(screen.getAllByTestId("pond-scene-empty")).toHaveLength(5);
+  expect(screen.getByText("Too cloudy: no clear image this month")).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("tab", { name: "Analysis" }));
   expect(screen.getByText("Pond · 1")).toBeInTheDocument();
@@ -80,6 +99,8 @@ test("a site with a water facility gets a tailings folder with its Pond", async 
   fireEvent.click(within(table).getByText("Type")); // second click reverses
   expect(within(within(table).getAllByRole("row")[1]).getByText("Water body")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: /Thumbnails/ }));
+  // Not an admin here: no delete control anywhere.
+  expect(screen.queryByLabelText(/^Delete /)).not.toBeInTheDocument();
   fireEvent.click(screen.getAllByText("Water body · Oct 2026")[0]);
   expect(await screen.findByTitle("Water body · Oct 2026")).toHaveAttribute("src", "https://signed/oct.pdf");
 }, 30000); // a long click-through; slow when the whole suite runs in parallel

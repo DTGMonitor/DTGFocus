@@ -4,6 +4,8 @@ import Map, { Source, Layer } from "react-map-gl/maplibre";
 import PondChart from "./PondChart";
 import { LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from "recharts";
 import { edgesFor, featureBounds } from "./pond";
+import { sceneUrl } from "./PondScenes";
+import { sceneBounds } from "@/lib/perigee/geo";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { FiMaximize, FiNavigation } from "react-icons/fi";
 import { PRODUCT_GROUPS, PRODUCTS, RAMPS, BLOCK_COLORS } from "./products";
@@ -11,6 +13,7 @@ import { btn, popStyle, inputStyle } from "./theme";
 import { Segmented, Switch, UnderlineTabs, ValueList } from "./ui";
 import { usePersistent, usePersistentSize } from "./usePersistent";
 import { BASEMAPS, basemapStyle, basemapBlocked, S2_MIN_ZOOM } from "./basemaps";
+import { scaleBar } from "./scale";
 
 /**
  * Map tab (spec v9 section 1, mockup 1_map/T1). Top to bottom: product sub-tabs · map with the
@@ -66,10 +69,6 @@ function Legend({ t, product, settings, setSettings, hasReference }) {
             <Segmented t={t} size="sm" value={settings.mode} onChange={(mode) => setSettings({ ...settings, mode })}
               options={[["relative", "Relative"], ["absolute", "Absolute", !hasReference, "Needs a reference point for this folder"]]} />
           )}
-          {product.rate && (
-            <Segmented t={t} size="sm" value={settings.rateUnit} onChange={(rateUnit) => setSettings({ ...settings, rateUnit })}
-              options={["mm/yr", "mm/month", "mm/day"]} />
-          )}
           <label style={{ display: "flex", alignItems: "center", gap: 8, color: t.sub }}>Opacity
             <input type="range" min={0} max={1} step={0.05} value={settings.opacity} style={{ flex: 1, accentColor: t.accentFill }}
               onChange={(e) => setSettings({ ...settings, opacity: Number(e.target.value) })} />
@@ -100,7 +99,7 @@ function AlarmBox({ t, item, onOpenAnalysis }) {
   );
 }
 
-export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null, pondViews = null, onPondDetails, folder = null, onMeasureNow = null, measureStatus = "", build = null, onMapClick = null, tool = "Pin" }) {
+export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null, pondViews = null, onPondDetails, folder = null, onMeasureNow = null, measureStatus = "", build = null, onMapClick = null, tool = "Pin", panelRequest = null }) {
   // Pins (and any item with a position) as markers; the selected one ringed.
   const pinPoints = useMemo(() => {
     const features = (data.items || []).filter((i) => i.lng != null && i.lat != null).map((i) => ({
@@ -118,6 +117,11 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
     return features.length ? { type: "FeatureCollection", features } : null;
   }, [folder, pond]);
   const outlineBounds = useMemo(() => featureBounds(outlines), [outlines]);
+  // Each pond's crest, and on Ponding the narrowest beach of the date on screen.
+  const crests = useMemo(() => {
+    const features = (pond?.facilities || []).filter((f) => f.crest_geojson).map((f) => ({ type: "Feature", properties: {}, geometry: f.crest_geojson }));
+    return features.length ? { type: "FeatureCollection", features } : null;
+  }, [pond]);
   // A tailings folder opens on Ponding until the user picks another product.
   const [pickedProduct, setProductId] = useState(null);
   const productId = pickedProduct ?? (pondViews ? "ponding" : "velocity");
@@ -126,10 +130,28 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
   const pondDate = !showPond ? null
     : pondViews.edgeDates.includes(selection.cursor) ? selection.cursor : pondViews.edgeDates.at(-1) || null;
   const edges = useMemo(() => (showPond ? edgesFor(pond, pondDate) : null), [showPond, pond, pondDate]);
+  // Perigee's pond backdrop ("follow the time slider"): the Sentinel-2 scene of the date on
+  // screen, water tinted as measured - the selected pass when it was measured, otherwise the
+  // newest measured date. One image per pond that has an outline.
+  const sceneDate = !showPond || !pondViews.sceneDates.length ? null
+    : pondViews.sceneDates.includes(selection.cursor) ? selection.cursor : pondViews.sceneDates.at(-1);
+  const spokes = useMemo(() => {
+    if (!sceneDate) return null;
+    const features = pond.measurements.filter((m) => m.date === sceneDate && m.beach_where).map((m) => ({
+      type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [m.beach_where.crest, m.beach_where.water] },
+    }));
+    return features.length ? { type: "FeatureCollection", features } : null;
+  }, [sceneDate, pond]);
+  const sceneLayers = useMemo(() => (!sceneDate ? [] : pond.facilities.filter((f) => f.outline_geojson).map((f) => {
+    const [[w, s], [e, n]] = sceneBounds(f.outline_geojson);
+    return { id: f.id, url: sceneUrl(f.id, sceneDate, 1000, "true"), water: sceneUrl(f.id, sceneDate, 1000, "water"), coordinates: [[w, n], [e, n], [e, s], [w, s]] };
+  })), [sceneDate, pond]);
   const edgeBounds = useMemo(() => featureBounds(edges), [edges]);
   const [why, setWhy] = useState("");
   const [panelTab, setPanelTab] = useState(null);
-  const [settings, setSettings] = useState({ mode: "relative", rateUnit: "mm/yr", opacity: 0.8 });
+  const [seenRequest, setSeenRequest] = useState(panelRequest?.n);
+  if (panelRequest && panelRequest.n !== seenRequest) { setSeenRequest(panelRequest.n); setPanelTab(panelRequest.tab); }
+  const [settings, setSettings] = useState({ mode: "relative", opacity: 0.8 });
   const [savedBasemap, setBasemap] = usePersistent("perigee.map.basemap", "plain");
   const [configured, setConfigured] = useState(null);
   useEffect(() => {
@@ -178,6 +200,8 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
   const [overlays, setOverlays] = useState({});
   const [track, setTrack] = useState(null);
   const [cursor, setCursor] = useState(null);
+  const [view, setView] = useState(null);
+  const scale = useMemo(() => scaleBar(view), [view]);
   const [panelH, startDrag] = usePersistentSize("perigee.map.panel", 240, 120, 480);
   const mapRef = useRef(null);
   const baseProduct = PRODUCTS.find((p) => p.id === productId);
@@ -206,9 +230,18 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
     else if (edgeBounds || outlineBounds || data.bounds) m.fitBounds(edgeBounds || outlineBounds || data.bounds, { padding: 40 });
   }
 
+  // A product this folder lacks is disabled and says why (owner's ACCEPTANCE-v9). Until a
+  // folder publishes anything, every tab stays open so its empty state can explain itself.
+  const anyLayer = !!(data.layers && Object.keys(data.layers).length) || !!pondViews;
+  const lacks = (p) => {
+    if (p.needsTwoTracks && !twoTracks) return `${p.label} needs two published tracks for this folder.`;
+    if (!anyLayer) return "";
+    if (p.id === "ponding") return pondViews ? "" : "Ponding is measured for tailings folders only.";
+    return data.layers?.[p.id] ? "" : `${p.label} is not published for this folder yet.`;
+  };
   const subTabs = PRODUCT_GROUPS.flatMap((g, gi) => [
     ...(gi > 0 ? ["|"] : []),
-    ...g.map((p) => ({ id: p.id, label: p.label, disabled: p.needsTwoTracks && !twoTracks, badge: p.needsTwoTracks && !twoTracks ? "2 tracks" : null })),
+    ...g.map((p) => ({ id: p.id, label: p.label, disabled: !!lacks(p), badge: p.needsTwoTracks && !twoTracks ? "2 tracks" : null })),
   ]);
 
   return (
@@ -217,7 +250,7 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
         <UnderlineTabs t={t} items={subTabs} value={productId}
           onChange={(id, disabled) => {
             const p = PRODUCTS.find((x) => x.id === id);
-            if (disabled) setWhy(`${p.label} needs two published tracks for this folder.`);
+            if (disabled) setWhy(lacks(p));
             else { setProductId(id); setPanelTab(null); setWhy(""); }
           }} />
       </div>
@@ -240,6 +273,8 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
           onClick={(e) => onMapClick?.({ lng: e.lngLat.lng, lat: e.lngLat.lat })}
           cursor={build?.status === "ready" && tool === "Pin" ? "crosshair" : undefined}
           onZoomEnd={(e) => setZoom(e.viewState.zoom)}
+          onMoveEnd={(e) => setView({ zoom: e.viewState.zoom, lat: e.viewState.latitude })}
+          onLoad={(e) => { const c = e.target.getCenter(); setView({ zoom: e.target.getZoom(), lat: c.lat }); }}
         >
           {/* The published layer: a PNG on the build's WGS84 grid (nearest-neighbour, so a
               pixel on screen is a pixel that was measured). */}
@@ -247,6 +282,27 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
             <Source key={productId} id="product" type="image" url={data.layers[productId].url}
               coordinates={[[data.bounds[0][0], data.bounds[1][1]], [data.bounds[1][0], data.bounds[1][1]], [data.bounds[1][0], data.bounds[0][1]], [data.bounds[0][0], data.bounds[0][1]]]}>
               <Layer id="product-raster" type="raster" paint={{ "raster-opacity": settings.opacity, "raster-resampling": "nearest", "raster-fade-duration": 0 }} />
+            </Source>
+          )}
+          {/* The scene under the pond, and the measured water over it at the map's opacity. */}
+          {sceneLayers.map((l) => (
+            <React.Fragment key={`scene-${l.id}-${sceneDate}`}>
+              <Source id={`scene-${l.id}`} type="image" url={l.url} coordinates={l.coordinates}>
+                <Layer id={`scene-raster-${l.id}`} type="raster" paint={{ "raster-fade-duration": 0 }} />
+              </Source>
+              <Source id={`scene-water-${l.id}`} type="image" url={l.water} coordinates={l.coordinates}>
+                <Layer id={`scene-water-raster-${l.id}`} type="raster" paint={{ "raster-fade-duration": 0, "raster-opacity": settings.opacity, "raster-resampling": "nearest" }} />
+              </Source>
+            </React.Fragment>
+          ))}
+          {crests && (
+            <Source id="crests" type="geojson" data={crests}>
+              <Layer id="crest-line" type="line" paint={{ "line-color": "#E0A526", "line-width": 3 }} />
+            </Source>
+          )}
+          {spokes && (
+            <Source id="narrowest" type="geojson" data={spokes}>
+              <Layer id="narrowest-line" type="line" paint={{ "line-color": "#E5484D", "line-width": 3 }} />
             </Source>
           )}
           {pinPoints && (
@@ -272,7 +328,7 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
           </div>
         )}
         <div style={{ position: "absolute", top: 12, left: 12, height: 26, padding: "0 10px", borderRadius: 6, background: t.chip, color: "#fff", display: "flex", alignItems: "center", fontSize: 12, fontWeight: 600 }}>
-          {showPond ? (pondDate ? `Water edge · ${pondDate}` : "No water edge yet")
+          {showPond ? (sceneDate ? `Sentinel-2 · ${sceneDate} · water as measured` : pondDate ? `Water edge · ${pondDate}` : "No water edge yet")
             : build?.status === "ready" && (productId === "velocity" || productId === "signal")
               ? `${build.meta.dates[0]} → ${build.meta.dates.at(-1)} · ${build.meta.dates.length} passes`
               : selection.cursor || "No pass selected"}
@@ -292,7 +348,7 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
           </div>
           <Legend t={t} product={product} settings={settings} setSettings={setSettings} hasReference={!!data.context?.reference} />
         </div>
-        {showPond && !edges && (
+        {showPond && !edges && !sceneDate && (
           <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", pointerEvents: "none", color: t.sub, fontSize: 14, textAlign: "center" }}>
             {pondViews.dates.length ? "No water edge outline stored yet. The measured areas are in the chart below." : "No water area measured yet."}
           </div>
@@ -321,11 +377,6 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
         {product.relative && (
           <Segmented t={t} size="sm" value={settings.mode} onChange={(mode) => setSettings({ ...settings, mode })}
             options={[["relative", "Relative"], ["absolute", "Absolute", !data.context?.reference, "Needs a reference point for this folder"]]} />
-        )}
-        {product.rate && (
-          <select aria-label="Units" value={settings.rateUnit} style={inputStyle(t)} onChange={(e) => setSettings({ ...settings, rateUnit: e.target.value })}>
-            <option>mm/yr</option><option>mm/month</option><option>mm/day</option>
-          </select>
         )}
         <label style={{ display: "flex", alignItems: "center", gap: 10, color: t.sub }}>Opacity
           <input type="range" min={0} max={1} step={0.05} value={settings.opacity} style={{ width: 100, accentColor: t.accentFill }}
@@ -373,17 +424,23 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
             );
           })}
         </Dropdown>
-        <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11 }}>
-          <span style={{ width: 60, height: 4, border: `1.5px solid ${t.text}`, borderTop: "none" }} />
-          {cursor ? `${cursor.lat.toFixed(4)}, ${cursor.lng.toFixed(4)}` : "scale"}
-        </span>
+        {scale && (
+          <span data-testid="scale-bar" title="Ratio at 96 dpi" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11 }}>
+            <span style={{ width: scale.px, height: 4, border: `1.5px solid ${t.text}`, borderTop: "none" }} />
+            {scale.label} · {scale.ratio}
+          </span>
+        )}
       </div>
-      {/* Basemap credit: a licence condition, so it stays visible (Perigee ACCEPTANCE-v9 status bar). */}
-      {base.attribution && (
-        <div data-testid="basemap-credit" style={{ padding: "2px 14px 4px", fontSize: 10.5, color: t.sub, background: t.card, textAlign: "right", flexShrink: 0 }}>
+      {/* Status bar: track · passes · period · basemap credit (a licence condition, so it stays
+          visible) · cursor. */}
+      <div style={{ display: "flex", gap: 10, padding: "2px 14px 4px", fontSize: 10.5, color: t.sub, background: t.card, flexShrink: 0, whiteSpace: "nowrap", overflow: "hidden" }}>
+        {trackLabel || data.tracks[0]?.label ? <span>{trackLabel || data.tracks[0].label}</span> : null}
+        {data.passes.length > 0 && <span>{data.passes.length} passes · {data.passes[0].date} → {data.passes.at(-1).date}</span>}
+        <span data-testid="basemap-credit" style={{ marginLeft: "auto", overflow: "hidden", textOverflow: "ellipsis" }}>
           {basemap === "s2" && s2.date ? `Sentinel-2 L2A, ${s2.date} · ` : ""}{base.attribution}
-        </div>
-      )}
+        </span>
+        {cursor && <span>{cursor.lat.toFixed(5)}, {cursor.lng.toFixed(5)}</span>}
+      </div>
 
       {/* Bottom panel */}
       <div style={{ display: "flex", flexDirection: "column", height: panelH, background: t.card, borderTop: `1px solid ${t.border}`, flexShrink: 0 }}>
@@ -415,10 +472,11 @@ export default function MapTab({ t, data, selection, onOpenAnalysis, pond = null
                 {pondViews.rainSource && <div style={{ fontSize: 11, color: t.sub }}>Rainfall: {pondViews.rainSource}</div>}
               </div>
               <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8, minWidth: 220 }}>
-                <ValueList t={t} rows={pondViews.latest.map(({ f, measured }) => [
-                  f.key,
-                  measured ? `${Number(measured.area_ha).toFixed(1)} ha${measured.area_uncertainty_ha != null ? ` ± ${Number(measured.area_uncertainty_ha).toFixed(1)}` : ""} · ${measured.date}` : null,
-                  f.color,
+                <ValueList t={t} rows={pondViews.latest.flatMap(({ f, measured, beach }) => [
+                  [f.key,
+                    measured ? `${Number(measured.area_ha).toFixed(1)} ha${measured.area_uncertainty_ha != null ? ` ± ${Number(measured.area_uncertainty_ha).toFixed(1)}` : ""} · ${measured.date}` : null,
+                    f.color],
+                  ...(beach ? [[`${f.key} · narrowest beach`, `${Number(beach.beach_min_m).toFixed(0)} m ± ${Number(beach.beach_uncertainty_m).toFixed(0)} · ${beach.date}`]] : []),
                 ])} />
                 <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button style={btn(t)} onClick={onPondDetails}>Pond details ›</button>

@@ -3,6 +3,23 @@ import React from "react";
 import { FiAlertCircle, FiCheckCircle, FiInfo, FiChevronRight, FiArrowUpRight } from "react-icons/fi";
 import { btn, cardStyle } from "./theme";
 import { ValueList, Dot } from "./ui";
+import Map, { Source, Layer } from "react-map-gl/maplibre";
+import { basemapStyle } from "./basemaps";
+
+/** The folder's backdrop with its published layer over it: coloured = measured, clear = not. */
+function CoverageMap({ t, url, bounds }) {
+  const style = React.useMemo(() => basemapStyle("s2cloudless", t.map, t.dark), [t.map, t.dark]);
+  const [[w, s], [e, n]] = bounds;
+  return (
+    <div style={{ position: "absolute", inset: 0 }}>
+      <Map mapStyle={style} interactive={false} attributionControl={false} maplibreLogo={false} initialViewState={{ bounds, fitBoundsOptions: { padding: 8 } }}>
+        <Source id="coverage" type="image" url={url} coordinates={[[w, n], [e, n], [e, s], [w, s]]}>
+          <Layer id="coverage-raster" type="raster" paint={{ "raster-resampling": "nearest" }} />
+        </Source>
+      </Map>
+    </div>
+  );
+}
 
 /**
  * Quality tab (spec v9 section 3, mockup 3_quality/Q_final): status card (grade, grade bar,
@@ -109,9 +126,15 @@ export default function QualityTab({ t, data, onOpenMap }) {
               <span style={{ fontSize: 15, fontWeight: 600 }}>Coverage map</span>
               <button style={{ ...btn(t, "text"), height: 20, fontSize: 12 }} onClick={onOpenMap}>Open on map <FiArrowUpRight size={12} /></button>
             </div>
-            <div style={{ height: 120, background: t.map, borderRadius: 10, display: "grid", placeItems: "center", color: t.sub, fontSize: 12 }}>
-              {q ? "" : "No layer yet"}
+            <div style={{ height: 120, background: t.map, borderRadius: 10, display: "grid", placeItems: "center", color: t.sub, fontSize: 12, position: "relative", overflow: "hidden" }}>
+              {data.layers?.velocity?.url && data.bounds ? <CoverageMap t={t} url={data.layers.velocity.url} bounds={data.bounds} /> : "No layer yet"}
             </div>
+            {data.layers?.velocity?.url && (
+              <div style={{ display: "flex", gap: 12, fontSize: 11, color: t.sub, marginTop: 6 }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><Dot color={t.accentFill} />Measured (coloured)</span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><Dot color={t.border2} />Not measured (clear)</span>
+              </div>
+            )}
           </div>
         </div>
 
