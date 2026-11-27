@@ -45,7 +45,7 @@ export default function PondDetails({ t, pond, views, folderName, onBack }) {
             ) : <div style={{ color: t.warn, margin: "6px 0" }}>No measured date yet</div>}
             <ValueList t={t} rows={[
               ["Measured", measured?.date],
-              ["Narrowest beach", beach ? `${fmt(beach.beach_min_m, 0)} m ± ${fmt(beach.beach_uncertainty_m, 0)} · ${beach.date}` : f.crest_geojson ? "No water reached from the crest" : "No crest line yet"],
+              ["Narrowest beach", beach ? `${fmt(beach.beach_min_m, 0)} m ± ${fmt(beach.beach_uncertainty_m, 0)} · ${beach.date}` : !f.crest_geojson ? "No crest line yet" : measured && Number(measured.area_ha) === 0 ? `Dry on ${measured.date}: no water to measure to` : "No water reached from the crest"],
               ...(beach ? [["", crestCaption(f.crest_source)], ["Since the last width", widthVerdict(beach, prevBeach, f.smallest_change_m)?.words ?? "First width"]] : []),
               ["Clear over facility", measured?.clear_pct != null ? `${fmt(measured.clear_pct, 0)} %` : null],
               ["Quality", measured?.quality],

@@ -24,3 +24,13 @@ test("a pond without an outline lists its area instead of an image", () => {
   expect(cells[5].scene).toBeUndefined();
   expect(cells[5].note).toBe("3.5 ha on 2 Oct · no outline to frame an image");
 });
+
+test("a hand-entered area never takes the month's image: its date is not a Sentinel-2 pass", () => {
+  const auto = { ...m(8, "2026-11-25", 17.5), quality: "automatic · Sentinel-2 MNDWI+NDWI > 0 (Copernicus statistics)" };
+  const typed = { ...m(8, "2026-11-27", 25.5), quality: "manual upload (MNDWI)" };
+  const legacy = { ...m(8, "2026-09-29", 43.9), quality: "legacy (pre-Perigee)" };
+  const cells = monthCells(outlined, [legacy, auto, typed], "2026-11");
+  expect(cells[5].scene).toEqual({ date: "2026-11-25", area: 17.5 });
+  expect(cells[3].scene).toBeUndefined();
+  expect(cells[3].note).toBe("43.9 ha on 29 Sep, entered by hand · no Sentinel-2 image for that date");
+});

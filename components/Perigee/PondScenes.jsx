@@ -88,6 +88,15 @@ const SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "O
 const addMonth = (ym, k) => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1 + k, 1)).toISOString().slice(0, 7);
 
 /**
+ * An area a person typed in (the admin image upload form, or the pre-Perigee history). Its
+ * date is the day of the upload or the month's end, not a Sentinel-2 pass, so Copernicus has
+ * no image for it: such a row is a number only and can never frame a scene.
+ */
+export const handEntered = (m) => /^(manual|legacy)/i.test(String(m?.quality || ""));
+/** A row a scene can be drawn for: an area measured from a Sentinel-2 image. */
+export const hasScene = (m) => m.area_ha != null && !handEntered(m);
+
+/**
  * Six calendar months for one pond, oldest first, ending at `endMonth` (YYYY-MM). A month
  * with a measured area gets its newest clear date; a month without one keeps its cell and
  * says why. Pure, so it is tested without a browser.
@@ -96,11 +105,14 @@ export function monthCells(facility, measurements, endMonth) {
   const own = measurements.filter((m) => m.facility_id === facility.id).sort((a, b) => a.date.localeCompare(b.date));
   return Array.from({ length: 6 }, (_, i) => addMonth(endMonth, i - 5)).map((ym) => {
     const label = SHORT[Number(ym.slice(5, 7)) - 1];
-    const v = own.filter((m) => m.date.startsWith(ym) && m.area_ha != null).pop();
+    const inMonth = own.filter((m) => m.date.startsWith(ym));
+    const v = inMonth.filter(hasScene).pop();
     if (v && facility.outline_geojson) return { month: ym, label, scene: { date: v.date, area: Number(v.area_ha) } };
-    const tried = own.some((m) => m.date.startsWith(ym));
-    return { month: ym, label, note: v ? `${Number(v.area_ha).toFixed(1)} ha on ${Number(v.date.slice(8, 10))} ${label} · no outline to frame an image`
-      : tried ? "Too cloudy: no clear image this month" : "No image this month" };
+    const typed = inMonth.filter((m) => m.area_ha != null).pop();
+    const on = (m) => `${Number(m.area_ha).toFixed(1)} ha on ${Number(m.date.slice(8, 10))} ${label}`;
+    return { month: ym, label, note: v ? `${on(v)} · no outline to frame an image`
+      : typed ? `${on(typed)}, entered by hand · no Sentinel-2 image for that date`
+        : inMonth.length ? "Too cloudy: no clear image this month" : "No image this month" };
   });
 }
 

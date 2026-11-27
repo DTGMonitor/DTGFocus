@@ -69,3 +69,15 @@ test("the PNG decoder reads the water layer the measurement asks for", () => {
   expect([d.width, d.height, d.channels]).toEqual([3, 2, 1]);
   expect([...d.data]).toEqual([0, 1, 0, 1, 1, 0]);
 });
+
+test("a crest drawn well inside the outline still measures towards the pond, whichever way it was drawn", () => {
+  // The crest runs 200 m inside the south edge; water is the north half (500 m from the south edge).
+  const inside = (coords) => ({ type: "LineString", coordinates: coords });
+  for (const c of [inside([[0, 0.2 * KM], [KM, 0.2 * KM]]), inside([[KM, 0.2 * KM], [0, 0.2 * KM]])]) {
+    const spokes = measureSpokes(grid(500), c, pond);
+    expect(spokes).toHaveLength(STATIONS);
+    const best = narrowest(spokes, "drawn");
+    expect(best.beach_min_m).toBeGreaterThanOrEqual(285);
+    expect(best.beach_min_m).toBeLessThanOrEqual(310);
+  }
+});

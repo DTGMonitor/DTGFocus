@@ -1,6 +1,6 @@
 "use client";
 import React, { useState } from "react";
-import { FiGrid, FiList, FiChevronUp, FiChevronDown, FiDownload, FiTrash2 } from "react-icons/fi";
+import { FiGrid, FiList, FiChevronUp, FiChevronDown, FiDownload, FiTrash2, FiUpload } from "react-icons/fi";
 import { btn } from "./theme";
 import { Segmented } from "./ui";
 import { usePersistent } from "./usePersistent";
@@ -12,6 +12,7 @@ import { usePersistent } from "./usePersistent";
  *
  * REMOVED, for the owner's reason "a control that cannot work looks exactly like one that is
  * broken": Drafts / Sent / Automatic, the Ready-to-review hero, "+ New report", Mark as sent.
+ * "Upload report" (admins) adds a finished deformation report or bulletin PDF; it does work.
  * Nothing records a draft, a sent state or a schedule here. Thumbnails / Details is ours.
  * Only this site's reports are ever passed in (client separation).
  */
@@ -110,7 +111,7 @@ function DetailsList({ t, list, onOpen, onDelete }) {
   );
 }
 
-export default function ReportsTab({ t, data, isAdmin = false, onDeleted, onGenerate = null }) {
+export default function ReportsTab({ t, data, isAdmin = false, onDeleted, onGenerate = null, onUpload = null }) {
   const [type, setType] = useState(null);
   const [q, setQ] = useState("");
   const [year, setYear] = useState("");
@@ -183,6 +184,7 @@ export default function ReportsTab({ t, data, isAdmin = false, onDeleted, onGene
         <div style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 13, flexWrap: "wrap" }}>
           <span style={{ fontSize: 20, fontWeight: 600, marginRight: "auto" }}>{type ? `${type} reports` : "All reports"}</span>
           {onGenerate && <button style={btn(t, "primary")} onClick={onGenerate}>Generate water body report</button>}
+          {onUpload && <button style={btn(t)} onClick={onUpload}><FiUpload size={13} />Upload report</button>}
           <input placeholder="Search reports" value={q} onChange={(e) => setQ(e.target.value)}
             style={{ font: "inherit", fontSize: 14, height: 34, width: 260, padding: "0 14px", borderRadius: 8, border: "none", background: t.raised, color: t.text }} />
           {types.length > 0 && <button style={pill(!type)} onClick={() => setType(null)}>All types</button>}

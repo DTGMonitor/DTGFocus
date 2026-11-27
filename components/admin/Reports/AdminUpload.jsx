@@ -244,8 +244,26 @@ const AdminUpload = ({ onClose }) => {
         addFiles(droppedFiles);
     };
 
+    // Water body images and InSAR reports left this form for Perigee. A typed
+    // TSF area here used to land in the same series as the areas Perigee measures
+    // from Sentinel-2, on a date with no satellite image behind it.
+    const movedToPerigee = (file) => {
+        const name = file.name;
+        if (/\.png$/i.test(name) && /MNDWI|False Color|True Color/.test(name))
+            return 'Water body images are no longer uploaded: Perigee measures the pond area from Sentinel-2 by itself.';
+        if (/(_Monthly_Report_.*|_InSAR_Bulletin.*)\.pdf$/i.test(name))
+            return 'InSAR reports are now uploaded in Perigee (Reports tab, "Upload report").';
+        return null;
+    };
+
     const addFiles = (newFiles) => {
-        const parsedFiles = newFiles.map(file => parseFileMetadata(file));
+        const accepted = [];
+        newFiles.forEach((file) => {
+            const moved = movedToPerigee(file);
+            if (moved) toast.error(`${file.name}: ${moved}`, { duration: 8000 });
+            else accepted.push(file);
+        });
+        const parsedFiles = accepted.map(file => parseFileMetadata(file));
         setFiles(prev => [...prev, ...parsedFiles]);
     };
 
@@ -585,7 +603,10 @@ const AdminUpload = ({ onClose }) => {
                                 Click or drag files here
                             </p>
                             <p className="text-[var(--dtg-gray-500)] text-xs mt-1">
-                                Supports all file types • Multiple files allowed
+                                Report files • Multiple files allowed
+                            </p>
+                            <p className="text-[var(--dtg-gray-500)] text-xs mt-1">
+                                InSAR reports and water body images are handled in Perigee
                             </p>
                         </div>
                     </div>

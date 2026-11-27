@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { hasScene } from "./PondScenes";
 
 /**
  * Pond (water body) data for Perigee, read from the water_* tables.
@@ -106,8 +107,12 @@ export function usePondViews(pond) {
     const latest = facilities.map((f) => {
       const own = measurements.filter((m) => m.facility_id === f.id);
       const widths = own.filter((m) => m.beach_min_m != null);
-      return { f, measured: [...own].reverse().find((m) => m.area_ha != null) || null, last: own[own.length - 1] || null, count: own.length,
-        beach: widths.at(-1) || null, prevBeach: widths.at(-2) || null };
+      const measured = [...own].reverse().find((m) => m.area_ha != null) || null;
+      // The width belongs to the newest measured date. An older width is not carried forward:
+      // a pond that has since dried, or pulled away from the crest, has no current width.
+      const beach = measured?.beach_min_m != null ? measured : null;
+      return { f, measured, last: own[own.length - 1] || null, count: own.length,
+        beach, prevBeach: beach ? widths.filter((m) => m.date < beach.date).pop() || null : null };
     });
 
     const dates = [...new Set(measurements.map((m) => m.date))].sort();
@@ -116,8 +121,9 @@ export function usePondViews(pond) {
     const auto = [...rain].reverse().find((r) => r.source);
     const rainSource = [auto?.source, rain.some((r) => r.model === "legacy") && "earlier months entered by hand"].filter(Boolean).join(" · ");
     const hasBeach = measurements.some((m) => m.beach_min_m != null);
-    // Every measured date of a pond with an outline: what the Map can show a scene for.
-    const sceneDates = [...new Set(measurements.filter((m) => m.area_ha != null && facilities.find((x) => x.id === m.facility_id)?.outline_geojson).map((m) => m.date))].sort();
+    // Every date measured from an image, for a pond with an outline: what the Map can show a
+    // scene for. A hand-entered area has no Sentinel-2 image behind its date.
+    const sceneDates = [...new Set(measurements.filter((m) => hasScene(m) && facilities.find((x) => x.id === m.facility_id)?.outline_geojson).map((m) => m.date))].sort();
     return { chart, latest, dates, edgeDates, rainSource, hasBeach, sceneDates };
   }, [pond]);
 }

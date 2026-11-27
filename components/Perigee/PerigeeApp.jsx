@@ -16,6 +16,7 @@ import PondDetails from "./PondDetails";
 import NewFolderWizard from "./NewFolderWizard";
 import FolderAdmin, { EditFolderSheet, PondSheet, CrestSheet, Confirm } from "./FolderAdmin";
 import GenerateSheet from "./report/GenerateSheet";
+import UploadReportSheet from "./report/UploadReportSheet";
 import { usePondSite, usePondViews, pondReports } from "./pond";
 import { usePerigeeFolders } from "./folders";
 import { useFolderBuild, pointAt, rate } from "./build";
@@ -308,7 +309,8 @@ export default function PerigeeApp({ initialTab = "Map", dataOverride }) {
         )}
         {tab === "Quality" && <QualityTab t={t} data={data} onOpenMap={() => setTab("Map")} />}
         {tab === "Reports" && <ReportsTab t={t} data={data} isAdmin={isAdmin} onDeleted={() => setPondRefresh((n) => n + 1)}
-          onGenerate={isAdmin && folder?.kind === "tsf" && !folder.legacy && pond?.status === "ready" && pond.measurements.length ? () => setFolderEdit({ type: "report" }) : null} />}
+          onGenerate={isAdmin && folder?.kind === "tsf" && !folder.legacy && pond?.status === "ready" && pond.measurements.length ? () => setFolderEdit({ type: "report" }) : null}
+          onUpload={isAdmin && folder?.kind === "tsf" && pond?.status === "ready" ? () => setFolderEdit({ type: "upload" }) : null} />}
         {tab === "Manage" && <ManageTab t={t} data={{ ...data, manage: managePlan.manage }} planState={managePlan} onConfirmSpend={managePlan.confirm}
           areaPanel={isAdmin && managePlan.folder ? <FolderAdmin t={t} folder={managePlan.folder} pond={pond} manage={managePlan.manage} onEdit={setFolderEdit} /> : null} />}
       </div>
@@ -325,6 +327,10 @@ export default function PerigeeApp({ initialTab = "Map", dataOverride }) {
       )}
       {folderEdit?.type === "report" && managePlan.folder && pond?.status === "ready" && (
         <GenerateSheet t={t} folder={managePlan.folder} pond={pond} onClose={() => setFolderEdit(null)}
+          onDone={(note) => { setFolderEdit(null); setPondRefresh((n) => n + 1); setNotice(note); }} />
+      )}
+      {folderEdit?.type === "upload" && folder?.siteId && (
+        <UploadReportSheet t={t} folder={folder} onClose={() => setFolderEdit(null)}
           onDone={(note) => { setFolderEdit(null); setPondRefresh((n) => n + 1); setNotice(note); }} />
       )}
       {folderEdit?.type === "crest" && managePlan.folder && (

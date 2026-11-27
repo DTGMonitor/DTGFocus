@@ -45,13 +45,32 @@ function boundsOf(g) {
   return pts.length ? polygonBounds({ type: "Polygon", coordinates: [pts] }) : null;
 }
 
+/**
+ * "w,s,e,n" to look for Sentinel-2 dates in: the outline's box, or a small box round a point.
+ * A string, so an unchanged place does not ask again; null when there is no place yet.
+ */
+export function s2Box(bounds, center) {
+  const b = bounds || (center ? [[center[0] - 0.03, center[1] - 0.03], [center[0] + 0.03, center[1] + 0.03]] : null);
+  if (!b) return null;
+  let [[w, s], [e, n]] = b;
+  // The catalogue route refuses boxes over 1 degree; a wide folder is searched round its middle.
+  if (e - w > 0.9) { const m = (w + e) / 2; w = m - 0.45; e = m + 0.45; }
+  if (n - s > 0.9) { const m = (s + n) / 2; s = m - 0.45; n = m + 0.45; }
+  if (e - w < 0.002) { w -= 0.001; e += 0.001; }
+  if (n - s < 0.002) { s -= 0.001; n += 0.001; }
+  return [w, s, e, n].map((v) => v.toFixed(5)).join(",");
+}
+
 export default function OutlineEditor({ t, initial = null, reference = null, onChange, sidebar = null, hint = "", flyTo = null, height = "100%", mode = "polygon" }) {
   const line = mode === "line";
   const [vertices, setVertices] = useState([]);
   const [fixed, setFixed] = useState(initial); // an existing or uploaded outline
   const [uploadError, setUploadError] = useState("");
-  const [base, setBase] = useState("s2cloudless");
+  // null = not chosen by the person: the newest Sentinel-2 image when one is found, since the
+  // 2016 mosaic and the undated Mapbox imagery both predate the current pond and embankment.
+  const [picked, setBase] = useState(null);
   const [hasSatellite, setHasSatellite] = useState(false);
+  const [s2, setS2] = useState({ scenes: [], date: null, note: "" });
   const mapRef = useRef(null);
   const fileRef = useRef(null);
 
@@ -72,7 +91,23 @@ export default function OutlineEditor({ t, initial = null, reference = null, onC
   const report = (v, f) => onChange?.(f || fromVertices(v));
 
   const startBounds = boundsOf(initial) || boundsOf(reference);
-  const mapStyle = useMemo(() => basemapStyle(base, t.map, t.dark), [base, t.map, t.dark]);
+  // Recent Sentinel-2 dates over the outline being edited (or the site the wizard flew to).
+  const lookAt = s2Box(startBounds, flyTo?.center);
+  useEffect(() => {
+    if (!lookAt) return undefined;
+    let live = true;
+    fetch(`/api/basemap/s2/scenes?bbox=${lookAt}&days=120&maxCloud=40`)
+      .then(async (r) => ({ ok: r.ok, j: await r.json().catch(() => ({})) }))
+      .then(({ ok, j }) => {
+        if (!live) return;
+        const scenes = ok ? j.scenes || [] : [];
+        setS2({ scenes, date: scenes[0]?.date || null, note: ok ? (scenes.length ? "" : "No recent Sentinel-2 image under 40 % cloud") : j.error || "Sentinel-2 is not available" });
+      })
+      .catch(() => { if (live) setS2({ scenes: [], date: null, note: "Sentinel-2 is not available" }); });
+    return () => { live = false; };
+  }, [lookAt]);
+  const base = picked === "s2" && !s2.date ? "s2cloudless" : picked ?? (s2.date ? "s2" : "s2cloudless");
+  const mapStyle = useMemo(() => basemapStyle(base, t.map, t.dark, s2.date), [base, t.map, t.dark, s2.date]);
   const drawn = useMemo(() => ({
     type: "FeatureCollection",
     features: [
@@ -137,12 +172,19 @@ export default function OutlineEditor({ t, initial = null, reference = null, onC
             <Layer id="draw-pts" type="circle" filter={["==", ["geometry-type"], "Point"]} paint={{ "circle-radius": 4, "circle-color": "#fff", "circle-stroke-color": "#0B6E78", "circle-stroke-width": 2 }} />
           </Source>
         </Map>
-        <div style={{ position: "absolute", top: 12, left: 12 }}>
+        <div style={{ position: "absolute", top: 12, left: 12, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <Segmented t={t} size="sm" value={base} onChange={setBase}
-            options={[["s2cloudless", "Sentinel-2 cloudless"], ["satellite", "Satellite", !hasSatellite, "Not configured"], ["plain", "Plain"]]} />
+            options={[["s2", "Latest Sentinel-2", !s2.date, s2.note || "Looking for a recent image…"], ["s2cloudless", "Sentinel-2 cloudless 2016"], ["satellite", "Satellite", !hasSatellite, "Not configured"], ["plain", "Plain"]]} />
+          {base === "s2" && (
+            <select aria-label="Sentinel-2 date" value={s2.date} onChange={(e) => setS2((x) => ({ ...x, date: e.target.value }))}
+              title="Cloud % is for the whole Sentinel-2 tile, not the site: pick another date if this one is cloudy here."
+              style={{ font: "inherit", fontSize: 12, height: 28, borderRadius: 8, border: `1px solid ${t.border}`, background: t.card, color: t.text, padding: "0 6px" }}>
+              {s2.scenes.map((x) => <option key={x.date} value={x.date}>{x.date} · {x.cloudMin} % cloud</option>)}
+            </select>
+          )}
         </div>
         <div style={{ position: "absolute", bottom: 6, right: 10, fontSize: 10.5, color: t.sub, background: t.card, padding: "1px 6px", borderRadius: 4 }}>
-          {base === "satellite" ? "© Mapbox © Maxar" : base === "s2cloudless" ? "Sentinel-2 cloudless 2016 by EOX (CC BY 4.0)" : ""}
+          {base === "s2" ? `Sentinel-2 · ${s2.date} · 10 m pixels · contains modified Copernicus Sentinel data` : base === "satellite" ? "© Mapbox © Maxar" : base === "s2cloudless" ? "Sentinel-2 cloudless 2016 by EOX (CC BY 4.0)" : ""}
         </div>
       </div>
     </div>

@@ -9,6 +9,7 @@
  *   - no client logo; the client is named once, as text, on the cover.
  */
 import { crestCaption, widthVerdict, CREST_WORDS } from "@/lib/perigee/beach";
+import { hasScene } from "../PondScenes";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -95,11 +96,14 @@ export function buildWaterReport({ site, folder, pond, month, preparedBy = "DTG 
   const grid = ordered.map((p) => ({
     facility: p.f,
     cells: months.map((ym, i) => {
-      const v = p.values[i];
+      // The image is of the newest date measured from Sentinel-2, and the cell quotes that
+      // date's area: a hand-entered area has no image behind its date.
+      const inMonth = sorted.filter((m) => m.facility_id === p.f.id && m.date.startsWith(ym));
+      const v = inMonth.filter(hasScene).pop(), typed = p.values[i];
       return v && p.f.outline_geojson
         ? { month: ym, tag: MONTHS[Number(ym.slice(5, 7)) - 1], date: v.date, value: p.dry ? "Dry" : `${ha(v.area_ha)} ha`, current: ym === month }
         : { month: ym, tag: MONTHS[Number(ym.slice(5, 7)) - 1], empty: true, current: ym === month,
-          note: v ? `${ha(v.area_ha)} ha · no outline to frame an image` : sorted.some((m) => m.facility_id === p.f.id && m.date.startsWith(ym)) ? "Too cloudy" : "No image" };
+          note: v ? `${ha(v.area_ha)} ha · no outline to frame an image` : typed ? `${ha(typed.area_ha)} ha entered by hand · no image` : inMonth.length ? "Too cloudy" : "No image" };
     }),
   }));
 
