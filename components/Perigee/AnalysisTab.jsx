@@ -159,23 +159,56 @@ export default function AnalysisTab({ t, data, selection, setSelection, onOpenMa
     ["Within limits", los.filter((i) => i.status && !needsAttention(i))],
     ["Pond", rows.filter((i) => i.type === "pond")],
   ];
-  const sel = data.items.find((i) => i.id === selection.itemId) || null;
+  // The focused item (clicked row, else the first checked one) drives the mini map and values.
+  const sel = data.items.find((i) => i.id === selection.itemId) || data.items.find((i) => checked[i.id]) || null;
   const selPond = sel?.type === "pond" && pondViews ? pondViews.latest.find((x) => x.f.id === sel.facilityId) : null;
   const ctx = data.context;
   const visible = COLUMNS.filter((c) => cols.includes(c.id));
 
-  const series = useMemo(() => {
-    if (!sel?.series) return [];
-    if (chartTab === "Displacement") return sel.series;
-    const out = [];
-    for (let i = 1; i < sel.series.length; i++) {
-      const a = sel.series[i - 1], b = sel.series[i];
-      const days = (new Date(b.date) - new Date(a.date)) / 86400000 || 1;
-      const v = ((b.value - a.value) / days) * 365.25;
-      out.push({ date: b.date, value: chartTab === "Velocity" ? v : v === 0 ? null : 1 / v });
+  // The chart shows the focused item plus every checked item of the same kind. Ponds (ha, m)
+  // and line-of-sight items (mm) never share an axis, so the other kind waits its turn.
+  const isPond = (i) => i.type === "pond";
+  const charted = useMemo(
+    () => (sel ? data.items.filter((i) => i.id === sel.id || (checked[i.id] && isPond(i) === isPond(sel))) : []),
+    [data.items, checked, sel],
+  );
+  const otherKind = sel ? data.items.filter((i) => checked[i.id] && isPond(i) !== isPond(sel)).length : 0;
+  const lineColor = (i, n) => i.color || [t.err, t.accentFill, t.warn, t.ok][n % 4];
+
+  const toggleChecked = (r, on) => {
+    const next = { ...checked, [r.id]: on };
+    setChecked(next);
+    if (on) { setSelection({ ...selection, itemId: r.id }); return; }
+    // Unchecking the focused row hands the focus to another checked row, or closes the chart.
+    if (r.id === sel?.id) {
+      const rest = data.items.filter((i) => next[i.id]);
+      setSelection({ ...selection, itemId: (rest.find((i) => isPond(i) === isPond(r)) || rest[0])?.id ?? null });
     }
-    return out;
-  }, [sel, chartTab]);
+  };
+
+  // One row per date, one key per charted item; a date an item lacks stays a gap.
+  const series = useMemo(() => {
+    const byDate = new globalThis.Map();
+    for (const item of charted) {
+      const s = item.series || [];
+      let pts = s;
+      if (chartTab !== "Displacement") {
+        pts = [];
+        for (let i = 1; i < s.length; i++) {
+          const a = s[i - 1], b = s[i];
+          if (a.value == null || b.value == null) { pts.push({ date: b.date, value: null }); continue; }
+          const days = (new Date(b.date) - new Date(a.date)) / 86400000 || 1;
+          const v = ((b.value - a.value) / days) * 365.25;
+          pts.push({ date: b.date, value: chartTab === "Velocity" ? v : v === 0 ? null : 1 / v });
+        }
+      }
+      for (const p of pts) {
+        if (!byDate.has(p.date)) byDate.set(p.date, { date: p.date });
+        byDate.get(p.date)[item.id] = p.value;
+      }
+    }
+    return [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  }, [charted, chartTab]);
 
   const cell = { padding: "0 12px", height: 40, borderBottom: `1px solid ${t.border}`, fontSize: 14 };
 
@@ -236,10 +269,10 @@ export default function AnalysisTab({ t, data, selection, setSelection, onOpenMa
                 <tr><td colSpan={visible.length + 2} style={{ padding: "14px 12px 6px", fontSize: 13, color: t.sub }}>{label} · {list.length}</td></tr>
                 {list.map((r) => (
                   <tr key={r.id} onClick={() => setSelection({ ...selection, itemId: r.id })}
-                    style={{ cursor: "pointer", background: r.id === selection.itemId ? t.accentSoft : "transparent" }}>
+                    style={{ cursor: "pointer", background: r.id === sel?.id ? t.accentSoft : "transparent" }}>
                     <td style={{ ...cell, padding: "0 6px" }} onClick={(e) => e.stopPropagation()}>
                       <input type="checkbox" aria-label={`Show ${r.name} on chart`} style={{ accentColor: t.accentFill, width: 16, height: 16 }}
-                        checked={!!checked[r.id]} onChange={(e) => setChecked({ ...checked, [r.id]: e.target.checked })} />
+                        checked={!!checked[r.id]} onChange={(e) => toggleChecked(r, e.target.checked)} />
                     </td>
                     {visible.map((c) => (
                       <td key={c.id} style={{ ...cell, textAlign: c.num ? "right" : "left", color: c.id === "type" ? t.sub : t.text }}>
@@ -269,7 +302,7 @@ export default function AnalysisTab({ t, data, selection, setSelection, onOpenMa
       </div>
 
       {!sel && data.items.length > 0 && (
-        <div style={{ borderTop: `1px solid ${t.border}`, padding: "10px 16px", color: t.sub, fontSize: 13 }}>Select a row to see its series.</div>
+        <div style={{ borderTop: `1px solid ${t.border}`, padding: "10px 16px", color: t.sub, fontSize: 13 }}>Select a row to see its series, or tick several to compare them.</div>
       )}
       {sel && <div onMouseDown={startDrag} title="Drag to resize" style={{ height: 5, cursor: "row-resize", borderTop: `1px solid ${t.border}` }} />}
       {sel && <div style={{ height: chartH, display: "flex", gap: 0, minHeight: 0, padding: "10px 16px 14px" }}>
@@ -286,11 +319,23 @@ export default function AnalysisTab({ t, data, selection, setSelection, onOpenMa
                 </select>
               </>
             )}
-            {sel && <span style={{ marginLeft: "auto", fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 12, height: 3, background: sel.color || t.err }} />{sel.name}</span>}
+            <span style={{ marginLeft: "auto", fontSize: 12, display: "flex", alignItems: "center", gap: 12, minWidth: 0, overflow: "hidden", whiteSpace: "nowrap" }}>
+              {!selPond && charted.map((i, n) => (
+                <span key={i.id} title={i.series?.length ? i.name : `${i.name}: no series`}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6, opacity: i.series?.length ? 1 : 0.5, fontWeight: i.id === sel.id && charted.length > 1 ? 600 : 400 }}>
+                  <span style={{ width: 12, height: 3, background: lineColor(i, n), flexShrink: 0 }} />{i.name}
+                </span>
+              ))}
+              {otherKind > 0 && (
+                <span style={{ color: t.sub }}>
+                  {otherKind} ticked {selPond ? `line-of-sight item${otherKind === 1 ? "" : "s"}` : `pond${otherKind === 1 ? "" : "s"}`} not shown (different units)
+                </span>
+              )}
+            </span>
           </div>
           <div style={{ flex: 1, minHeight: 0 }}>
             {selPond ? (
-              <PondChart t={t} views={pondViews} facilities={pond.facilities} only={selPond.f.id} measure={pondMeasure} />
+              <PondChart t={t} views={pondViews} facilities={pond.facilities} only={charted.map((i) => i.facilityId)} measure={pondMeasure} />
             ) : series.length ? (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={series}>
@@ -299,10 +344,12 @@ export default function AnalysisTab({ t, data, selection, setSelection, onOpenMa
                   <YAxis stroke={t.sub} fontSize={11} tickLine={false} axisLine={false} width={46}
                     label={{ value: chartTab === "Displacement" ? "mm" : chartTab === "Velocity" ? "mm/yr" : "yr/mm", angle: -90, position: "insideLeft", fill: t.sub, fontSize: 11 }} />
                   <Tooltip contentStyle={{ background: t.card, border: `1px solid ${t.border2}`, borderRadius: 8, fontSize: 12 }} />
-                  <Line dataKey="value" name={chartTab === "Displacement" ? "mm, line of sight" : chartTab} stroke={sel?.color || t.err} strokeWidth={1.75} dot={{ r: 2 }} connectNulls={false} />
+                  {charted.map((i, n) => i.series?.length > 0 && (
+                    <Line key={i.id} dataKey={i.id} name={i.name} stroke={lineColor(i, n)} strokeWidth={i.id === sel.id ? 2.25 : 1.5} dot={{ r: 2 }} connectNulls={false} isAnimationActive={false} />
+                  ))}
                 </LineChart>
               </ResponsiveContainer>
-            ) : <div style={{ color: t.sub, fontSize: 13, padding: 12 }}>{sel ? "No series for this item." : "Select a row to see its series."}</div>}
+            ) : <div style={{ color: t.sub, fontSize: 13, padding: 12 }}>{charted.length > 1 ? "No series for these items." : "No series for this item."}</div>}
           </div>
         </div>
         <div onMouseDown={startDragW} title="Drag to resize" style={{ width: 16, cursor: "col-resize" }} />

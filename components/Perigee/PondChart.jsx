@@ -8,7 +8,9 @@ import { ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, Respons
  * up (the tooltip names the month). An unmeasured date is a gap in the line, never 0.
  */
 export default function PondChart({ t, views, facilities, measure = "area", only = null, rain = true, height = "100%" }) {
-  const shown = only ? facilities.filter((f) => f.id === only) : facilities;
+  // `only` is one facility id or a list of them.
+  const ids = only == null ? null : [].concat(only);
+  const shown = ids ? facilities.filter((f) => ids.includes(f.id)) : facilities;
   const key = measure === "beach" ? "b" : "a";
   return (
     <ResponsiveContainer width="100%" height={height}>
