@@ -213,7 +213,6 @@ export default function PerigeeApp({ initialTab = "Map", dataOverride }) {
       <div style={{ height: 44, display: "flex", alignItems: "flex-end", gap: 4, padding: "0 14px", background: t.card, borderBottom: `1px solid ${t.border}`, flexShrink: 0 }}>
         <div style={{ height: 44, display: "flex", alignItems: "center", gap: 6, marginRight: 16 }}>
           <span style={{ fontSize: 12, fontWeight: 600, letterSpacing: 3 }}>PERIGEE</span>
-          <span style={{ fontSize: 11, color: t.sub }}>⌄</span>
         </div>
         <div style={{ display: "flex", alignItems: "flex-end", gap: 4, flex: 1, minWidth: 0, overflow: "hidden" }}>
           {openFolders.length === 0 && <span style={{ height: 34, display: "flex", alignItems: "center", color: t.sub, fontSize: 13 }}>No folder open</span>}
