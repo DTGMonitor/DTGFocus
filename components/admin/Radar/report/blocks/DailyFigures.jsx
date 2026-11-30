@@ -16,7 +16,10 @@
  * page and the paginator never splits a block.
  */
 
+import { useRef } from 'react';
 import { MUTED, LINE, IMAGE_MAX_H } from '../constants';
+import { usePasteZone } from '@/utils/usePasteImages';
+import { imageFilesFrom } from '@/utils/clipboardImages';
 import { SectionBar } from '../pageFrame';
 import { AnnotatedImage } from '../AnnotatedImage';
 
@@ -195,6 +198,89 @@ export function DailyAnalysisGraph({ strings, graph, areaName, onImageLoad, join
           />
         </div>
         {graph.caption ? <Caption>{graph.caption}</Caption> : null}
+      </div>
+    </div>
+  );
+}
+
+/** Fixed, so the measurement pass and the visible pass pack the same height. */
+const GRAPH_SLOT_H = 70;
+
+/**
+ * The on-page "add a graph here" target under an analysis area.
+ *
+ * Preview only — the caller drops it on the export path, so it never prints.
+ * Without it the only way to add a graph was a button in the sticky toolbar,
+ * and the page itself showed nothing where the curves would go.
+ *
+ * Takes drops, Ctrl+V once focused (click it first), and a click opens the file
+ * picker. `interactive` only switches the handlers on; the box is drawn the same
+ * in both passes so the paginator measures what the analyst sees.
+ */
+export function DailyAnalysisGraphSlot({ areaName, onFiles, interactive = false, joinPrev = false }) {
+  const inputRef = useRef(null);
+  const zoneProps = usePasteZone(onFiles, {
+    multiple: true,
+    disabled: !interactive || !onFiles,
+    label: `${areaName} graphs`,
+  });
+
+  const handlers = interactive
+    ? {
+        ...zoneProps,
+        onDragOver: (e) => e.preventDefault(),
+        onDrop: (e) => {
+          e.preventDefault();
+          const files = imageFilesFrom(e.dataTransfer);
+          if (files.length) onFiles?.(files);
+        },
+        onClick: () => inputRef.current?.click(),
+      }
+    : {};
+
+  return (
+    <div
+      style={{
+        borderLeft: `1px solid ${LINE}`,
+        borderRight: `1px solid ${LINE}`,
+        borderBottom: `1px solid ${LINE}`,
+        borderTop: joinPrev ? 'none' : `1px solid ${LINE}`,
+        padding: 5,
+      }}
+    >
+      <div
+        {...handlers}
+        style={{
+          height: GRAPH_SLOT_H,
+          border: `2px dashed ${LINE}`,
+          background: '#fafbfc',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          textAlign: 'center',
+          fontSize: 10,
+          color: MUTED,
+          padding: '0 8px',
+          cursor: interactive ? 'pointer' : undefined,
+          boxSizing: 'border-box',
+        }}
+      >
+        + Graph for {areaName}: drag, drop or click here and paste (Ctrl+V), or click to choose file(s).
+        {interactive ? (
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              if (e.target.files?.length) onFiles?.(Array.from(e.target.files));
+              // Reset, so re-selecting the same file fires onChange again.
+              e.target.value = '';
+            }}
+            style={{ display: 'none' }}
+          />
+        ) : null}
       </div>
     </div>
   );

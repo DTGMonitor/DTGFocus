@@ -53,6 +53,7 @@ import {
   DailyScanArea,
   DailyAnalysisImage,
   DailyAnalysisGraph,
+  DailyAnalysisGraphSlot,
 } from '@/components/admin/Radar/report/blocks/DailyFigures';
 import {
   DailyGlossaryIntro,
@@ -110,6 +111,8 @@ const SCAN_IMAGE_MAX_H = 320;
  * not the table is sliced at all.
  */
 const movementKey = (i) => (i === 0 ? 'movement' : `movement-${i}`);
+/** Block key of an analysis area's "add a graph" target (preview only). */
+const graphSlotKey = (figure) => `graphslot-${figure.id}`;
 const ANALYSIS_IMAGE_MAX_H = Math.min(400, IMAGE_MAX_H);
 const GRAPH_MAX_H = 250;
 
@@ -445,6 +448,20 @@ export function DailyRadarTemplate({
           />
         );
       });
+
+      // The on-page target for this area's next graph. Preview only, and keyed
+      // off `exportMode` rather than `interactive` so both passes agree.
+      if (!exportMode) {
+        groups.analysis.push(
+          <DailyAnalysisGraphSlot
+            key={graphSlotKey(figure)}
+            areaName={name}
+            interactive={interactive}
+            onFiles={(files) => figures?.addGraphs?.(i, files)}
+            joinPrev={joins.graphs.has(graphSlotKey(figure))}
+          />
+        );
+      }
     });
 
     groups.glossary = [
@@ -500,14 +517,20 @@ export function DailyRadarTemplate({
         )
     ),
     graphs: new Set(
-      analysisFigures.flatMap((figure) =>
-        figure.graphs
+      analysisFigures.flatMap((figure) => {
+        const joined = figure.graphs
           .filter((graph, gi) => {
             const prevKey = gi === 0 ? `analysis-${figure.id}` : `graph-${figure.graphs[gi - 1].id}`;
             return blocksAreAdjacent(effectivePages, measureBlocks, prevKey, `graph-${graph.id}`);
           })
-          .map((graph) => graph.id)
-      )
+          .map((graph) => graph.id);
+        const last = figure.graphs[figure.graphs.length - 1];
+        const slotPrev = last ? `graph-${last.id}` : `analysis-${figure.id}`;
+        if (blocksAreAdjacent(effectivePages, measureBlocks, slotPrev, graphSlotKey(figure))) {
+          joined.push(graphSlotKey(figure));
+        }
+        return joined;
+      })
     ),
   };
 
