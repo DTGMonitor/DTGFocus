@@ -684,7 +684,6 @@ SM.Overlays = (function () {
       /* scan footprint of the selected sensor */
       if (S.show.fan && i === S.sel && r.on !== false) {
         var f = [], N2 = 64, R = Math.min(r.rmax, ext * 1.6);
-        var lift = R * Math.tan(Math.max(-80, Math.min(80, r.el || 0)) * DEG);
         var a0 = (r.az - r.apAz) * DEG, a1 = (r.az + r.apAz) * DEG;
         var prev = null;
         for (var kk = 0; kk <= N2; kk++) {
@@ -692,15 +691,43 @@ SM.Overlays = (function () {
           var px = r.x + Math.sin(ang) * R, py = r.y + Math.cos(ang) * R;
           var pz = Grid.sampleZ(g, px, py);
           if (pz !== pz) pz = g.zmin;
-          pz += lift;
           if (prev) V.seg(f, prev[0], prev[1], prev[2], px, py, pz);
           prev = [px, py, pz];
         }
         var e0x = r.x + Math.sin(a0) * R, e0y = r.y + Math.cos(a0) * R;
         var e1x = r.x + Math.sin(a1) * R, e1y = r.y + Math.cos(a1) * R;
         var z0 = Grid.sampleZ(g, e0x, e0y), z1b = Grid.sampleZ(g, e1x, e1y);
-        V.seg(f, r.x, r.y, r.z, e0x, e0y, (z0 === z0 ? z0 : g.zmin) + lift);
-        V.seg(f, r.x, r.y, r.z, e1x, e1y, (z1b === z1b ? z1b : g.zmin) + lift);
+        V.seg(f, r.x, r.y, r.z, e0x, e0y, z0 === z0 ? z0 : g.zmin);
+        V.seg(f, r.x, r.y, r.z, e1x, e1y, z1b === z1b ? z1b : g.zmin);
+        /* scan volume: the far face of the beam at range R, as a lat/long grid
+           over the azimuth and elevation apertures, tied back to the antenna */
+        var svTilt = Math.max(-89, Math.min(89, r.el || 0));
+        var svLo = Math.max(-89, svTilt - r.apEl) * DEG, svHi = Math.min(89, svTilt + r.apEl) * DEG;
+        var svNE = 4, svNA = Math.max(2, Math.round(r.apAz * 2 / 15));
+        var svPt = function (a, e) {
+          var h = R * Math.cos(e);
+          return [r.x + Math.sin(a) * h, r.y + Math.cos(a) * h, r.z + R * Math.sin(e)];
+        };
+        var svArc = function (aA, eA, aB, eB, n) {
+          var p0 = svPt(aA, eA);
+          for (var q = 1; q <= n; q++) {
+            var p1 = svPt(aA + (aB - aA) * q / n, eA + (eB - eA) * q / n);
+            V.seg(f, p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
+            p0 = p1;
+          }
+        };
+        for (var svI = 0; svI <= svNE; svI++) {
+          var svE = svLo + (svHi - svLo) * svI / svNE;
+          svArc(a0, svE, a1, svE, N2);
+        }
+        for (var svJ = 0; svJ <= svNA; svJ++) {
+          var svA = a0 + (a1 - a0) * svJ / svNA;
+          svArc(svA, svLo, svA, svHi, 12);
+        }
+        [[a0, svLo], [a1, svLo], [a0, svHi], [a1, svHi]].forEach(function (c) {
+          var p = svPt(c[0], c[1]);
+          V.seg(f, r.x, r.y, r.z, p[0], p[1], p[2]);
+        });
         batches.push({ verts: f, color: [col[0], col[1], col[2], 0.4 * ra] });
       }
     });
