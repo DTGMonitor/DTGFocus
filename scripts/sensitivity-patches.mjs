@@ -402,29 +402,50 @@ export const DEFAULT_RULES = [
   {
     file: "js/ui/overlays.js",
     map: {
-      // Pitch the scan footprint by the boresight elevation.
+      // Draw the scan as a volume, not only a plan wedge.
       //
-      // Upstream drapes the wedge on the terrain, which reads well but leaves
-      // Boresight el invisible until a compute flips cells to "out of scan".
-      // These three edits keep that wedge exactly as it is — same outline, same
-      // plan footprint, same draped relief — and lift it about the sensor, so
-      // at el = 0 nothing changes at all and any tilt swings it up or down.
+      // Upstream drapes the wedge on the terrain, which shows the azimuth
+      // aperture and range but leaves Boresight el and the elevation aperture
+      // invisible until a compute flips cells to "out of scan". This keeps the
+      // draped wedge untouched and adds the far face of the beam at the same
+      // range: a lat/long grid spanning az +/- apAz and el +/- apEl about the
+      // tilt, with a ray from the antenna to each corner. It is the same
+      // sector sensitivity.js tests cells against, so what is drawn is what
+      // gets computed.
       //
-      // The rise is R*tan(el), i.e. the real height the boresight reaches at
-      // the wedge's range. Clamped at 80 deg only to keep tan() finite; the UI
-      // already limits the field to +/-90.
-      "        var f = [], N2 = 64, R = Math.min(r.rmax, ext * 1.6);":
-        "        var f = [], N2 = 64, R = Math.min(r.rmax, ext * 1.6);\n" +
-        "        var lift = R * Math.tan(Math.max(-80, Math.min(80, r.el || 0)) * DEG);",
-
-      "          if (pz !== pz) pz = g.zmin;":
-        "          if (pz !== pz) pz = g.zmin;\n" +
-        "          pz += lift;",
-
-      ["        V.seg(f, r.x, r.y, r.z, e0x, e0y, z0 === z0 ? z0 : g.zmin);\n" +
-       "        V.seg(f, r.x, r.y, r.z, e1x, e1y, z1b === z1b ? z1b : g.zmin);"]:
-        "        V.seg(f, r.x, r.y, r.z, e0x, e0y, (z0 === z0 ? z0 : g.zmin) + lift);\n" +
-        "        V.seg(f, r.x, r.y, r.z, e1x, e1y, (z1b === z1b ? z1b : g.zmin) + lift);",
+      // Elevation is clamped at +/-89 deg so the grid never folds over the
+      // zenith when a wide aperture meets a steep tilt.
+      "        batches.push({ verts: f, color: [col[0], col[1], col[2], 0.4 * ra] });":
+        "        /* scan volume: the far face of the beam at range R, as a lat/long grid\n" +
+        "           over the azimuth and elevation apertures, tied back to the antenna */\n" +
+        "        var svTilt = Math.max(-89, Math.min(89, r.el || 0));\n" +
+        "        var svLo = Math.max(-89, svTilt - r.apEl) * DEG, svHi = Math.min(89, svTilt + r.apEl) * DEG;\n" +
+        "        var svNE = 4, svNA = Math.max(2, Math.round(r.apAz * 2 / 15));\n" +
+        "        var svPt = function (a, e) {\n" +
+        "          var h = R * Math.cos(e);\n" +
+        "          return [r.x + Math.sin(a) * h, r.y + Math.cos(a) * h, r.z + R * Math.sin(e)];\n" +
+        "        };\n" +
+        "        var svArc = function (aA, eA, aB, eB, n) {\n" +
+        "          var p0 = svPt(aA, eA);\n" +
+        "          for (var q = 1; q <= n; q++) {\n" +
+        "            var p1 = svPt(aA + (aB - aA) * q / n, eA + (eB - eA) * q / n);\n" +
+        "            V.seg(f, p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);\n" +
+        "            p0 = p1;\n" +
+        "          }\n" +
+        "        };\n" +
+        "        for (var svI = 0; svI <= svNE; svI++) {\n" +
+        "          var svE = svLo + (svHi - svLo) * svI / svNE;\n" +
+        "          svArc(a0, svE, a1, svE, N2);\n" +
+        "        }\n" +
+        "        for (var svJ = 0; svJ <= svNA; svJ++) {\n" +
+        "          var svA = a0 + (a1 - a0) * svJ / svNA;\n" +
+        "          svArc(svA, svLo, svA, svHi, 12);\n" +
+        "        }\n" +
+        "        [[a0, svLo], [a1, svLo], [a0, svHi], [a1, svHi]].forEach(function (c) {\n" +
+        "          var p = svPt(c[0], c[1]);\n" +
+        "          V.seg(f, r.x, r.y, r.z, p[0], p[1], p[2]);\n" +
+        "        });\n" +
+        "        batches.push({ verts: f, color: [col[0], col[1], col[2], 0.4 * ra] });",
     },
   },
   {
