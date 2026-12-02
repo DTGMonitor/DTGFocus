@@ -6,6 +6,7 @@ import RadarMonitoring from "./RadarMonitoring";
 import Notifications from "@/components/admin/Radar/Notifications";
 import Reports from "@/components/admin/Radar/Reports";
 import FogMonitor from "@/components/admin/Fog/FogMonitor";
+import PasswordVault from "@/components/admin/Radar/PasswordVault";
 import ReportReminderManager from "@/components/admin/Radar/ReportReminder/ReportReminderManager";
 import RainfallAlarmManager from "@/components/admin/Fog/RainfallAlarmManager";
 import '../adminpagestyle.css';
@@ -23,7 +24,8 @@ const components = {
     RadarMonitoring: <RadarMonitoring/>,
     Notifications: <Notifications />,
     Reports: <Reports />,
-    FogMonitor: <FogMonitor />
+    FogMonitor: <FogMonitor />,
+    PasswordVault: <PasswordVault />
 };
 
 function Radar() {

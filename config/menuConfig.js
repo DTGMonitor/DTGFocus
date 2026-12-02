@@ -34,7 +34,8 @@ export const adminMenuItems = [
   // Path is only read for its last segment, which keys the component map in
   // components/admin/Radar/Radar.jsx. Icon must come from a pack registered in
   // IconMapper — "wi" is not one of them, so this uses the "lu" pack.
-  { label: "FOG MONITOR", path: "/admin/Radar/FogMonitor", icon: "LuCloudFog" }
+  //{ label: "FOG MONITOR", path: "/admin/Radar/FogMonitor", icon: "LuCloudFog" }
+  { label: "PASSWORD VAULT", path: "/admin/Radar/PasswordVault", icon: "LuKeyRound" },
 ];
 
 export const weatherIcons = [
